@@ -106,7 +106,7 @@ const SZ={normal:1,large:1.5,small:.7};
 const RMM=1;
 /* edge width as a share of the marker's diameter: EDGE for the white edge, EDGES for the green edge of the selected contact and for hollow rings.
    The edge is drawn inside the marker, so the marker keeps its size in mm. m: smallest width in px */
-const EDGE=.05,EDGES=.15;
+const EDGE=.1,EDGES=.15;
 function edge(x,X,Y,r,s,col='#fff',f=EDGE,m=0){const w=Math.min(r,Math.max(m,f*2*r));pth(x,X,Y,r-w/2,s);x.lineWidth=w;x.strokeStyle=col;x.stroke()}
 /* sw: 0, or for the selected contact the smallest width of its green edge in px, so that it can be found in whole-head views */
 function mk(x,X,Y,r,p,a=1,sw=0){if(S.mode=='vals')return mkV(x,X,Y,r,p,a,sw);const on=S.props.filter(q=>q.on&&!q.txt&&p.v[q.k]===1),sh=on.filter(q=>q.by=='shape'&&q.shape!='circle'),sz=on.find(q=>SZ[q.size]&&q.size!='normal'),co=on.filter(q=>q.by!='shape'),s0=sh[0]?sh[0].shape:'circle';
