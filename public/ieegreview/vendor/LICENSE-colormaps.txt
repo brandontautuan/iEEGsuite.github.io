@@ -1,0 +1,31 @@
+colormaps.js: 12 colour maps resampled to 64 stops from master_ColorMaps
+(https://github.com/sakkol/master_ColorMaps, files colormaps/select_colormaps.mat and colormaps/CrameriColourMaps6.0.mat, read 2026-12-15).
+
+- viridis, plasma, inferno, magma, cividis: matplotlib colour maps (viridis, plasma, inferno and magma by
+  Stefan van der Walt and Nathaniel Smith, CC0; cividis by Jamie Nunez et al., distributed with matplotlib).
+- batlow, lajolla, hawaii, bilbao, vik, roma, berlin: Scientific colour maps 6.0 by Fabio Crameri, MIT licence.
+  Crameri, F. (2018). Scientific colour maps. Zenodo. http://doi.org/10.5281/zenodo.1243862
+
+master_ColorMaps licence:
+
+MIT License
+
+Copyright (c) 2024 Serdar Akkol
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

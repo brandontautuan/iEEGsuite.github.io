@@ -9,10 +9,12 @@ function fixP(q){if(q.txt||q.by=='shape'||q.by=='color'){if(!q.txt&&!(q.size in 
  const d=OLD[q.k]==q.shape+q.col&&DEF().find(o=>o.k==q.k);if(d)Object.assign(q,{by:d.by,shape:d.shape,col:d.col});else q.by=q.by!='size'&&q.shape!='circle'?'shape':'color';
  if(!(q.size in SZ))q.size='normal';return q}
 const S={name:'',vol:null,pts:[],flip:[1,1,1],rad:true,sel:-1,cur:[0,0,0],hide:new Set(),open:new Set(),ready:false,surf:{},view:'3d',rot:[0,.12],zoom:1,lbl:true,cs:1,sl:false,slOn:[true,true,true],tkr:false,src:null,zt:{k:1,o:[0,0,0]},za:{k:1,o:[0,0,0]},ao:[0,0,0],
- props:DEF()};
-try{const c=JSON.parse(localStorage.getItem('ieegrev.cfg2'));if(c){S.props=c.props;S.rad=c.rad;if(c.cs>=.5&&c.cs<=3)S.cs=c.cs}}catch{}
-const cfg=()=>{try{localStorage.setItem('ieegrev.cfg2',JSON.stringify({props:S.props,rad:S.rad,cs:S.cs}))}catch{}persist()};
-let pt;const persist=()=>{if(!S.ready)return;clearTimeout(pt);pt=setTimeout(async()=>{try{if(!S.pts.length&&!svol())await kv('readwrite',o=>o.delete('current'));else{const u=await pack();await kv('readwrite',o=>o.put(u,'current'))}}catch{}},800)};
+ props:DEF(),
+ /* v3: FreeSurfer surfaces (mesh.lh, mesh.rh), shown with sf, per side sfH, opacity sfA, colour sfC. Values (numbers per contact in p.f): vals = settings, mode = what the markers show, vc / vs = value shown by colour / size */
+ mesh:{},sf:false,sfH:{lh:true,rh:true},sfA:.4,sfC:'#d9d2c5',vals:[],mode:'props',vc:'',vs:''};
+try{const c=JSON.parse(localStorage.getItem('ieegrev.cfg2'));if(c){S.props=c.props;S.rad=c.rad;if(c.cs>=.5&&c.cs<=3)S.cs=c.cs;if(c.sfA>=.1&&c.sfA<=1)S.sfA=c.sfA;if(/^#[0-9a-f]{6}$/i.test(c.sfC||''))S.sfC=c.sfC}}catch{}
+const cfg=()=>{try{localStorage.setItem('ieegrev.cfg2',JSON.stringify({props:S.props,rad:S.rad,cs:S.cs,sfA:S.sfA,sfC:S.sfC}))}catch{}persist()};
+let pt;const persist=()=>{if(!S.ready)return;clearTimeout(pt);pt=setTimeout(async()=>{try{if(!S.pts.length&&!svol()&&!meshes().length)await kv('readwrite',o=>o.delete('current'));else{const u=await pack();await kv('readwrite',o=>o.put(u,'current'))}}catch{}},800)};
 const tick=()=>new Promise(r=>setTimeout(r,0));
 async function prog(m,p){$('#load').hidden=false;$('#pm').textContent=m;const g=$('#pg');p==null?g.removeAttribute('value'):g.value=p;await tick()}
 const done=()=>{$('#load').hidden=true};
@@ -66,7 +68,21 @@ function parsePom(t){t=t.replace(/\r/g,'');
 
 /* ---------- state helpers ---------- */
 const eles=()=>[...new Set(S.pts.map(p=>p.e))],vis=()=>S.pts.filter(p=>!S.hide.has(p.e));
-const ctr=()=>S.vol?cen(S.vol):S.pts.length?mul(S.pts.reduce((s,p)=>add(s,p.p),[0,0,0]),1/S.pts.length):[0,0,0];
+const ctr=()=>{if(S.vol)return cen(S.vol);if(S.pts.length)return mul(S.pts.reduce((s,p)=>add(s,p.p),[0,0,0]),1/S.pts.length);const M=meshes();if(!M.length)return[0,0,0];
+ const b=mbox(M);return b.map(([l,h])=>(l+h)/2)};
+/* ---------- surfaces: display coordinates ----------
+   Surfaces are in FreeSurfer surface coordinates (tkrRAS). They are moved to the contacts' frame: scanner RAS with the c_ras stored in the surface file,
+   or else with the loaded FreeSurfer-conformed T1. They stay in tkrRAS when the contacts are in tkrRAS and no T1 is loaded, or when neither is available (m.lost) */
+const meshes=()=>['lh','rh'].map(h=>S.mesh[h]).filter(Boolean);
+function mxf(m){if(m.real||S.tkr&&!S.vol)return[1,0,0,0,1,0,0,0,1,0,0,0];
+ if(m.cras)return[1,0,0,0,1,0,0,0,1,...m.cras];
+ if(S.vol&&conformed(S.vol)){const o=tkr2ras(S.vol,[0,0,0]),e=[[1,0,0],[0,1,0],[0,0,1]].map(v=>sub(tkr2ras(S.vol,v),o));return[...e[0],...e[1],...e[2],...o]}
+ return null}
+function mdisp(m){const T=mxf(m),key=String(T);m.lost=!T;if(m.d&&m.dk===key)return m;const t=T||[1,0,0,0,1,0,0,0,1,0,0,0],v=m.v,d=new Float32Array(v.length),b=[[1e9,-1e9],[1e9,-1e9],[1e9,-1e9]];
+ for(let i=0;i<v.length;i+=3){const x=v[i],y=v[i+1],z=v[i+2];for(let a=0;a<3;a++){const q=t[a]*x+t[3+a]*y+t[6+a]*z+t[9+a];d[i+a]=q;if(q<b[a][0])b[a][0]=q;if(q>b[a][1])b[a][1]=q}}
+ m.d=d;m.dk=key;m.bb=b;return m}
+const mbox=M=>[0,1,2].map(a=>[Math.min(...M.map(m=>mdisp(m).bb[a][0])),Math.max(...M.map(m=>mdisp(m).bb[a][1]))]);
+const shown=()=>S.sf?meshes().filter(m=>S.sfH[m.hemi]):[];
 function axis(e){const P=S.pts.filter(p=>p.e===e).sort((a,b)=>a.i-b.i);if(P.length<2)return null;
  const m=mul(P.reduce((s,p)=>add(s,p.p),[0,0,0]),1/P.length),span=sub(P[P.length-1].p,P[0].p);if(!Math.hypot(...span))return null;
  let d=nrm(span);for(let k=0;k<20;k++){let n=[0,0,0];for(const p of P){const q=sub(p.p,m);n=add(n,mul(q,dot(q,d)))}if(!Math.hypot(...n))break;d=nrm(n)}
@@ -89,13 +105,25 @@ const SZ={normal:1,large:1.5,small:.7};
 /* marker radius in mm at 1x: 2 mm across, the length of a common sEEG contact */
 const RMM=1;
 /* sw: edge width of the selected contact. The green edge takes the place of the white one: same outer edge (r + 0.75 px), growing inward when wider */
-function mk(x,X,Y,r,p,a=1,sw=0){const on=S.props.filter(q=>q.on&&!q.txt&&p.v[q.k]===1),sh=on.filter(q=>q.by=='shape'&&q.shape!='circle'),sz=on.find(q=>SZ[q.size]&&q.size!='normal'),co=on.filter(q=>q.by!='shape'),s0=sh[0]?sh[0].shape:'circle';
+function mk(x,X,Y,r,p,a=1,sw=0){if(S.mode=='vals')return mkV(x,X,Y,r,p,a,sw);const on=S.props.filter(q=>q.on&&!q.txt&&p.v[q.k]===1),sh=on.filter(q=>q.by=='shape'&&q.shape!='circle'),sz=on.find(q=>SZ[q.size]&&q.size!='normal'),co=on.filter(q=>q.by!='shape'),s0=sh[0]?sh[0].shape:'circle';
  if(sz)r*=SZ[sz.size]||1;
  x.globalAlpha=a;pth(x,X,Y,r,s0);
  if(co.length){x.save();x.clip();co.forEach((q,i)=>{x.fillStyle=q.col;x.fillRect(X-r*1.4+i*2.8*r/co.length,Y-r*1.4,2.8*r/co.length+1,2.8*r)});x.restore();pth(x,X,Y,r,s0)}
  else{x.fillStyle='#8b95a5';x.fill()}
  if(sw){const w=Math.max(1.5,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,s0);x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle='#fff';x.stroke()}
  if(sh[1]){pth(x,X+r,Y-r,r*.55,sh[1].shape);x.fillStyle='#8b95a5';x.fill();x.lineWidth=1.5;x.strokeStyle='#fff';x.stroke()}x.globalAlpha=1}
+/* ---------- values ----------
+   q: {k name, cm colour map, rev reversed, auto range, lo, hi}. Range: lowest to highest value, or as typed; a diverging map is centred at 0 (-m to m).
+   Size: 0.5 to 2 times the marker, linear over the range. A contact without the colour value is a hollow grey ring; without the size value, the smallest size */
+const CMC={},CM=n=>{if(!CMC[n]){const c=CMAPS.find(o=>o[0]==n)||CMAPS[0];CMC[n]={n:c[0],d:!!c[1],s:c[2].match(/.{6}/g).map(h=>[0,2,4].map(i=>parseInt(h.substr(i,2),16)))}}return CMC[n]};
+const vq=k=>S.vals.find(q=>q.k==k),vOf=(q,p)=>q&&p.f&&p.f[q.k]!=null&&isFinite(p.f[q.k])?p.f[q.k]:null,vAll=q=>S.pts.map(p=>vOf(q,p)).filter(v=>v!=null),vNeg=q=>vAll(q).some(v=>v<0);
+function vr(q){const d=CM(q.cm).d;let lo=q.lo,hi=q.hi;if(q.auto){const A=vAll(q);lo=A.length?Math.min(...A):0;hi=A.length?Math.max(...A):1}
+ if(d){const m=Math.max(Math.abs(lo),Math.abs(hi))||1;return[-m,m]}return[lo,hi]}
+const vt=(q,v,R=vr(q))=>v==null?null:R[1]>R[0]?Math.max(0,Math.min(1,(v-R[0])/(R[1]-R[0]))):.5;
+function vcol(q,t){const s=CM(q.cm).s;if(q.rev)t=1-t;const f=t*(s.length-1),i=Math.min(s.length-2,Math.floor(f)),g=f-i;return'rgb('+[0,1,2].map(c=>Math.round(s[i][c]*(1-g)+s[i+1][c]*g)).join()+')'}
+function mkV(x,X,Y,r,p,a,sw){const c=vq(S.vc),z=vq(S.vs);if(z){const t=vt(z,vOf(z,p));r*=t==null?.5:.5+1.5*t}
+ const v=c?vOf(c,p):null,hol=c&&v==null;x.globalAlpha=a;pth(x,X,Y,r,'circle');if(!hol){x.fillStyle=c?vcol(c,vt(c,v)):'#8b95a5';x.fill()}
+ if(sw){const w=Math.max(1.5,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,'circle');x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle=hol?'#8b95a5':'#fff';x.stroke()}x.globalAlpha=1}
 /* lab: label in the top-left corner. Markers, ring and letters scale with the canvas (the page uses 320 px) */
 function plane(cv,c,u,v,fov,cross,lr,lab){
  const N=cv.width,x=cv.getContext('2d'),s=fov/N,V=S.vol,k=N/320;
@@ -156,21 +184,35 @@ const behind=(V,p,n)=>[0,1,2].some(a=>{const g=S.cur[a]-p[a],t=g/n[a];if(!S.slOn
 function slUi(){const V=S.vol,on=!!V&&S.sl;$('#sl').disabled=!V;$('#sl').checked=on;$('#slp').hidden=!on;if(!on)return;const B=box(V);
  document.querySelectorAll('.sr').forEach(e=>{const i=+e.dataset.x;e.min=Math.ceil(B[i][0]);e.max=Math.floor(B[i][1]);e.value=S.cur[i]});
  document.querySelectorAll('.sv').forEach(e=>e.textContent=S.cur[+e.dataset.x].toFixed(1)+' mm')}
-function d3(cv=$('#c3d'),lab){const x=cv.getContext('2d'),W=cv.width,H=cv.height,V=S.sl&&S.vol,ks=Math.min(W,H)/560;x.fillStyle='#0a0e14';x.fillRect(0,0,W,H);S._pj=[];
+/* the 3D view. The surface is drawn only on the page (cv is the page canvas), never in the exports */
+function d3(cv=$('#c3d'),lab){const x=cv.getContext('2d'),W=cv.width,H=cv.height,V=S.sl&&S.vol,ks=Math.min(W,H)/560,SM=cv===$('#c3d')?shown():[];x.fillStyle='#0a0e14';x.fillRect(0,0,W,H);S._pj=[];
  const[h,t]=S.rot,ch=Math.cos(h),sh=Math.sin(h),ct=Math.cos(t),st=Math.sin(t),d=[ct*ch,ct*sh,-st],u0=[st*ch,st*sh,ct],r0=crs(d,u0),ro=S.rot[2]||0,co=Math.cos(ro),si=Math.sin(ro),r=add(mul(r0,co),mul(u0,si)),u=add(mul(r0,-si),mul(u0,co));
  const ori=()=>{for(const[l,v]of[['R',[1,0,0]],['L',[-1,0,0]],['A',[0,1,0]],['P',[0,-1,0]],['S',[0,0,1]],['I',[0,0,-1]]]){const X=58+dot(v,r)*36,Y=H-58-dot(v,u)*36;x.globalAlpha=dot(v,d)<0?1:.4;x.strokeStyle='#4a586c';x.lineWidth=1.5;x.beginPath();x.moveTo(58,H-58);x.lineTo(X,Y);x.stroke();x.fillStyle='#cbd5e1';x.font='bold 13px system-ui';x.fillText(l,X-4,Y+4)}x.globalAlpha=1};
- if(!V)ori();if(!S.pts.length&&!V)return;
- const C=ctr(),n=mul(d,-1),R=Math.max(...S.pts.map(p=>Math.hypot(...sub(p.p,C))),...(V?box(V).map(b=>(b[1]-b[0])/2):[]))||1,k=S.zoom*Math.min(W,H)/(2.2*R),pj=p=>{const q=sub(p,C);return{X:W/2+dot(q,r)*k,Y:H/2-dot(q,u)*k,z:-dot(q,d)}};
- if(V)dSl(x,V,n,r,u,k,pj);
- x.strokeStyle=V?'#8fa3bf':'#4a586c';x.lineWidth=1.5;
- for(const e of eles()){if(S.hide.has(e)||S.surf[e])continue;const P=S.pts.filter(p=>p.e==e).sort((a,b)=>a.i-b.i);if(P.length<2)continue;const p0=P[0].p,D=sub(P[P.length-1].p,p0),a=pj(p0),b=pj(P[P.length-1].p),N=V?40:1;
-  for(let i=0;i<N;i++){const f=i/N,g=(i+1)/N;x.globalAlpha=V&&behind(V,add(p0,mul(D,(f+g)/2)),n)?.3:1;x.beginPath();x.moveTo(a.X+(b.X-a.X)*f,a.Y+(b.Y-a.Y)*f);x.lineTo(a.X+(b.X-a.X)*g,a.Y+(b.Y-a.Y)*g);x.stroke()}x.globalAlpha=1;
+ const top=V||SM.length;if(!top)ori();if(!S.pts.length&&!top)return;
+ const C=ctr(),n=mul(d,-1),MB=SM.length?mbox(SM):null,R=Math.max(...S.pts.map(p=>Math.hypot(...sub(p.p,C))),...(V?box(V).map(b=>(b[1]-b[0])/2):[]),...(MB?[0,1,2].map(a=>Math.max(Math.abs(MB[a][0]-C[a]),Math.abs(MB[a][1]-C[a]))):[]))||1,
+  k=S.zoom*Math.min(W,H)/(2.2*R),pj=p=>{const q=sub(p,C);return{X:W/2+dot(q,r)*k,Y:H/2-dot(q,u)*k,z:-dot(q,d)}};
+ /* with a surface, the T1 slices and the surface are drawn together with WebGL, so that each hides what is behind it */
+ let G=null;
+ if(SM.length){const sl=[];if(V){const B=box(V);for(const ax of[0,1,2]){if(!S.slOn[ax])continue;const T=slc(V,ax),[a,b]=OTH[ax],a1=B[a][0]+T.cv.width*T.st,b1=B[b][0]+T.cv.height*T.st,
+    c=(pa,pb)=>{const p=[0,0,0];p[ax]=S.cur[ax];p[a]=pa;p[b]=pb;return p};sl.push({ax,T,P:[[...c(B[a][0],B[b][0]),0,0],[...c(a1,B[b][0]),1,0],[...c(B[a][0],b1),0,1],[...c(a1,b1),1,1]]})}}
+  const hx=S.sfC.match(/\w\w/g).map(c=>parseInt(c,16)/255);
+  let er='it needs WebGL 2, which this browser does not offer here';try{G=glDraw({W,H,C,r,u,n,k,zr:2*R+20,meshes:SM.map(m=>({m,col:hx})),a:S.sfA,sl,depth:S.pts.length>0})}catch(e){G=null;er=e.message}
+  if(G)x.drawImage(G.cv,0,0);else{S.sf=false;note('The brain surface could not be drawn: '+er+'.',1)}}
+ if(V&&!G)dSl(x,V,n,r,u,k,pj);
+ /* faded: behind a visible T1 slice, or more than 2 mm behind the surface */
+ const fa=G&&G.at?Math.max(.25,1-S.sfA):1,fade=(p,q)=>{let a=V&&behind(V,p,n)?.3:1;if(fa<1&&G.at(q.X,q.Y)-dot(sub(p,C),n)>2)a=Math.min(a,fa);return a};
+ x.strokeStyle=top?'#8fa3bf':'#4a586c';x.lineWidth=1.5;
+ for(const e of eles()){if(S.hide.has(e)||S.surf[e])continue;const P=S.pts.filter(p=>p.e==e).sort((a,b)=>a.i-b.i);if(P.length<2)continue;const p0=P[0].p,D=sub(P[P.length-1].p,p0),a=pj(p0),b=pj(P[P.length-1].p),N=top?40:1;
+  for(let i=0;i<N;i++){const f=i/N,g=(i+1)/N,m=(f+g)/2;x.globalAlpha=top?fade(add(p0,mul(D,m)),{X:a.X+(b.X-a.X)*m,Y:a.Y+(b.Y-a.Y)*m}):1;x.beginPath();x.moveTo(a.X+(b.X-a.X)*f,a.Y+(b.Y-a.Y)*f);x.lineTo(a.X+(b.X-a.X)*g,a.Y+(b.Y-a.Y)*g);x.stroke()}x.globalAlpha=1;
   if(S.lbl){x.fillStyle='#98a6ba';x.font='12px system-ui';x.fillText(e,b.X+6,b.Y)}}
  const L=S.pts.map((p,i)=>({i,...pj(p.p)})).filter(q=>!S.hide.has(S.pts[q.i].e)).sort((a,b)=>a.z-b.z);S._pj=L;
  const rm=Math.max(2*ks,RMM*S.cs*k);
- for(const q of L){mk(x,q.X,q.Y,rm,S.pts[q.i],V&&behind(V,S.pts[q.i].p,n)?.3:1,q.i==S.sel?2.5*ks:0)}
- if(V)ori();if(lab){x.fillStyle='#fff';x.font='bold '+14*ks+'px system-ui';x.fillText(lab,8*ks,20*ks)}}
-function draw(){slUi();$('#wl').hidden=!S.vol;['3d','t1','ax'].forEach(v=>$('#v'+v).hidden=v!=S.view);document.querySelectorAll('[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v==S.view));({'3d':d3,t1:dT,ax:dA})[S.view]()}
+ for(const q of L){mk(x,q.X,q.Y,rm,S.pts[q.i],top?fade(S.pts[q.i].p,q):1,q.i==S.sel?2.5*ks:0)}
+ if(top)ori();if(lab){x.fillStyle='#fff';x.font='bold '+14*ks+'px system-ui';x.fillText(lab,8*ks,20*ks)}}
+function sfUi(){const M=meshes(),on=S.sf&&M.length>0;$('#sf').disabled=!M.length;$('#sf').checked=on;$('#sfp').hidden=!on;
+ for(const h of['lh','rh']){const c=$('#sf_'+h);c.disabled=!S.mesh[h];c.checked=!!S.mesh[h]&&S.sfH[h]}
+ $('#sfa').value=S.sfA;$('#sfv').value=Math.round(S.sfA*100)+'%';$('#sfc').value=S.sfC}
+function draw(){slUi();sfUi();$('#wl').hidden=!S.vol;['3d','t1','ax'].forEach(v=>$('#v'+v).hidden=v!=S.view);document.querySelectorAll('[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v==S.view));({'3d':d3,t1:dT,ax:dA})[S.view]()}
 
 /* ---------- panels ---------- */
 function selp(i){S.sel=i;if(i>=0){S.cur=[...S.pts[i].p];S.open.add(S.pts[i].e);zsel(S.pts[i])}renderTbl();draw()}
@@ -181,13 +223,13 @@ function txCell(p,i,q,n){const e=E('input',{className:'tx',value:p.v[q.k]||'',ti
  oninput:()=>{const s=e.value.trim();if(s)p.v[q.k]=s;else delete p.v[q.k];persist()},
  onfocus:()=>{if(S.sel==i)return;S.sel=i;S.cur=[...p.p];zsel(p);document.querySelectorAll('#tbl tr.sel').forEach(r=>r.classList.remove('sel'));e.closest('tr').classList.add('sel');draw()},
  onkeydown:ev=>{if(ev.key!='Enter')return;const L=[...document.querySelectorAll('#tbl .tx')].filter(o=>o.dataset.n==n),o=L[L.indexOf(e)+1];if(o)o.focus()}});e.dataset.n=n;return e}
-function renderTbl(){const on=S.props.filter(q=>q.on),T=$('#tbl'),rows=[E('tr',{},E('th',{textContent:'Contact'}),...on.map(q=>{const n=S.props.indexOf(q),nm=nmBox(q);return E('th',{ondragover:e=>e.preventDefault(),ondrop:()=>mv(S.drag,n)},grip(n),nm)}))];
- for(const e of eles()){const open=S.open.has(e),P=S.pts.map((p,i)=>[p,i]).filter(([p])=>p.e==e).sort((a,b)=>a[0].i-b[0].i),
+function renderTbl(){const VM=S.mode=='vals',on=VM?[]:S.props.filter(q=>q.on),nc=(VM?S.vals.length:on.length)+1,T=$('#tbl'),rows=[E('tr',{},E('th',{textContent:'Contact'}),...(VM?S.vals.map(q=>E('th',{textContent:q.k,title:'Value (read-only)'})):[]),...on.map(q=>{const n=S.props.indexOf(q),nm=nmBox(q);return E('th',{ondragover:e=>e.preventDefault(),ondrop:()=>mv(S.drag,n)},grip(n),nm)}))];
+ for(const e of [...eles()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:"base"}))){const open=S.open.has(e),P=S.pts.map((p,i)=>[p,i]).filter(([p])=>p.e==e).sort((a,b)=>a[0].i-b[0].i),
   tg=E('button',{textContent:open?'▾':'▸',className:'tri',title:open?'Close':'Open',onclick:()=>{open?S.open.delete(e):S.open.add(e);renderTbl()}}),
   ty=E('select',{title:'Electrode type',onchange:()=>{S.surf[e]=ty.value=='subdural';draw();persist()}},E('option',{value:'depth',textContent:'Depth',selected:!S.surf[e]}),E('option',{value:'subdural',textContent:'Subdural',selected:!!S.surf[e]})),
   sh=E('input',{type:'checkbox',checked:!S.hide.has(e),title:'Show in views',onchange:()=>{sh.checked?S.hide.delete(e):S.hide.add(e);draw();persist()}});
-  rows.push(E('tr',{className:'eh'},E('td',{colSpan:on.length+1},E('div',{className:'row'},tg,E('b',{textContent:e+' ('+P.length+')'}),ty,E('label',{},sh,' show in views')))));
-  if(open)for(const[p,i]of P)rows.push(E('tr',{className:i==S.sel?'sel':'',onclick:()=>selp(i)},E('td',{textContent:p.n}),...on.map(q=>{if(q.txt)return E('td',{},txCell(p,i,q,S.props.indexOf(q)));const c=E('input',{type:'checkbox',checked:p.v[q.k]===1,title:q.k,onclick:ev=>ev.stopPropagation(),onchange:()=>{setYes(p,q.k,c.checked);draw();persist()}});return E('td',{},c)})))}
+  rows.push(E('tr',{className:'eh'},E('td',{colSpan:nc},E('div',{className:'row'},tg,E('b',{textContent:e+' ('+P.length+')'}),ty,E('label',{},sh,' show in views')))));
+  if(open)for(const[p,i]of P)rows.push(E('tr',{className:i==S.sel?'sel':'',onclick:()=>selp(i)},E('td',{textContent:p.n}),...(VM?S.vals.map(q=>E('td',{textContent:fmt(vOf(q,p))})):[]),...on.map(q=>{if(q.txt)return E('td',{},txCell(p,i,q,S.props.indexOf(q)));const c=E('input',{type:'checkbox',checked:p.v[q.k]===1,title:q.k,onclick:ev=>ev.stopPropagation(),onchange:()=>{setYes(p,q.k,c.checked);draw();persist()}});return E('td',{},c)})))}
  T.replaceChildren(...rows);$('#ea').textContent=S.open.size<eles().length?'Show all contacts':'Collapse all electrodes';const r=T.querySelector('tr.sel');if(r)r.scrollIntoView({block:'nearest'})}
 function mv(a,b){if(a==null||a==b||b<0||b>=S.props.length)return;S.props.splice(b,0,S.props.splice(a,1)[0]);cfg();ui()}
 const RES=/^(name|contact|electrode|x|y|z)$/i; /* column names with a fixed meaning */
@@ -197,7 +239,31 @@ function ren(q,inp){const k=inp.value.replace(/[,\n]/g,' ').trim();if(!k||k==q.k
  S.pts.forEach(p=>{for(const o of[p.v,p.w||{}])if(q.k in o){o[k]=o[q.k];delete o[q.k]}});q.k=k;cfg();ui()}
 function nmBox(q){const nm=E('input',{value:q.k,className:'nm',title:'Click to rename',size:Math.max(3,q.k.length),oninput:()=>{nm.size=Math.max(3,nm.value.length)},onchange:()=>ren(q,nm)});return nm}
 const grip=n=>E('span',{className:'grip',textContent:'⠿',title:'Drag to reorder',draggable:true,ondragstart:()=>{S.drag=n}});
-function renderProps(){$('#props').replaceChildren(...S.props.map((q,n)=>{const cb=E('input',{type:'checkbox',checked:q.on,title:'Show',onchange:()=>{q.on=cb.checked;cfg();ui()}}),
+const fmt=v=>v==null?'':String(+(+v).toPrecision(4));
+function renderVals(){const B=$('#props');
+ if(!S.vals.length)return B.replaceChildren(E('div',{className:'vk',textContent:'No values loaded. Load a table (.csv or .xlsx) with a Name column and columns of numbers, for example IED rate or HFA strength. Columns with numbers other than 0 and 1 become values.'}));
+ const opts=v=>[E('option',{value:'',textContent:'None',selected:!v}),...S.vals.map(q=>E('option',{value:q.k,textContent:q.k,selected:v==q.k}))],
+  cs=E('select',{title:'Value shown by the marker colour',onchange:()=>{S.vc=cs.value;ui()}},...opts(S.vc)),ss=E('select',{title:'Value shown by the marker size',onchange:()=>{S.vs=ss.value;ui()}},...opts(S.vs)),
+  c=vq(S.vc),z=vq(S.vs),out=[E('div',{className:'row'},'Colour by',cs,'Size by',ss)];
+ const rng=q=>{const d=CM(q.cm).d,R=vr(q),au=E('input',{type:'checkbox',checked:q.auto,onchange:()=>{if(!au.checked)[q.lo,q.hi]=vr(q);q.auto=au.checked;ui()}}),
+   num=(v,f,t)=>E('input',{type:'number',step:'any',className:'vn',value:fmt(v),disabled:q.auto,title:t,onchange:e=>{const x=+e.target.value;if(e.target.value===''||!isFinite(x))return ui();f(x);ui()}});
+  return E('div',{className:'row'},E('span',{className:'vk',textContent:q.k+' range'}),E('label',{},au,' auto'),...(d?['±',num(R[1],x=>{q.hi=Math.abs(x);q.lo=-q.hi},'Limit on both sides of 0')]:
+   ['from',num(R[0],x=>{q.lo=x},'Lowest value: the low end of the colour map and the smallest marker'),'to',num(R[1],x=>{q.hi=x},'Highest value: the high end of the colour map and the largest marker')]))};
+ if(c){const neg=vNeg(c),g=E('div',{className:'cm'},...CMAPS.filter(m=>!m[1]||neg).map(([n,d])=>{const cv=E('canvas',{width:88,height:10}),x=cv.getContext('2d'),q={cm:n,rev:c.rev};
+   for(let i=0;i<88;i++){x.fillStyle=vcol(q,i/87);x.fillRect(i,0,1,10)}return E('button',{className:c.cm==n?'on':'',title:n+(d?' (diverging, centred at 0)':''),onclick:()=>{c.cm=n;ui()}},cv,n)}));
+  const rv=E('input',{type:'checkbox',checked:!!c.rev,onchange:()=>{c.rev=rv.checked;ui()}});
+  out.push(E('div',{className:'vk',textContent:'Colour map'+(neg?'. '+c.k+' has values below 0, so the diverging maps (vik, roma, berlin) are offered too; they are centred at 0':'')}),g,E('div',{className:'row'},E('label',{},rv,' Reverse')),rng(c),bar(c))}
+ if(z){if(z!==c)out.push(rng(z));out.push(sbar(z))}
+ out.push(E('div',{className:'vk',textContent:'Loaded values'}),...S.vals.map((q,n)=>{const A=vAll(q);return E('div',{className:'row'},E('b',{textContent:q.k}),E('span',{className:'vk',textContent:A.length+' contacts'+(A.length?', '+fmt(Math.min(...A))+' to '+fmt(Math.max(...A)):'')}),
+  E('button',{textContent:'✕',title:'Remove this value',onclick:()=>{if(!confirm('Remove the value "'+q.k+'" from all contacts?'))return;S.pts.forEach(p=>{if(p.f)delete p.f[q.k]});S.vals.splice(n,1);if(S.vc==q.k)S.vc='';if(S.vs==q.k)S.vs='';ui()}}))}),
+  E('div',{className:'vk',textContent:'Contacts without the colour value are hollow grey rings; without the size value they are drawn at the smallest size.'}));
+ B.replaceChildren(...out)}
+/* colour bar and size key of the legend */
+function bar(q){const cv=E('canvas',{width:340,height:44,className:'vbar'}),x=cv.getContext('2d'),R=vr(q);for(let i=0;i<320;i++){x.fillStyle=vcol(q,i/319);x.fillRect(10+i,4,1,16)}
+ x.fillStyle='#cbd5e1';x.font='12px system-ui';x.textBaseline='top';[[0,'left'],[.5,'center'],[1,'right']].forEach(([t,a])=>{x.textAlign=a;x.fillText(fmt(R[0]+(R[1]-R[0])*t),10+320*t,24)});return cv}
+function sbar(q){const cv=E('canvas',{width:340,height:72,className:'vbar'}),x=cv.getContext('2d'),R=vr(q);x.font='12px system-ui';x.fillStyle='#cbd5e1';x.textBaseline='top';x.fillText('Size: '+q.k,10,2);x.textAlign='center';
+ [0,.5,1].forEach((t,j)=>{const X=40+j*130;x.beginPath();x.arc(X,36,6*(.5+1.5*t),0,7);x.fillStyle='#8b95a5';x.fill();x.strokeStyle='#fff';x.lineWidth=1.5;x.stroke();x.fillStyle='#cbd5e1';x.fillText(fmt(R[0]+(R[1]-R[0])*t),X,54)});return cv}
+function renderProps(){if(S.mode=='vals')return renderVals();$('#props').replaceChildren(...S.props.map((q,n)=>{const cb=E('input',{type:'checkbox',checked:q.on,title:'Show',onchange:()=>{q.on=cb.checked;cfg();ui()}}),
  opt=(L,v)=>L.map(o=>E('option',{value:o,textContent:o,selected:v==o})),bs=q.by=='shape',
  by=E('select',{title:'Mark by shape or by colour',onchange:()=>{q.by=by.value;cfg();ui()}},E('option',{value:'color',textContent:'Colour',selected:!bs}),E('option',{value:'shape',textContent:'Shape',selected:bs})),
  s=bs?E('select',{title:'Shape',onchange:()=>{q.shape=s.value;cfg();draw()}},...opt(SHAPES,q.shape)):E('input',{type:'color',title:'Colour',value:q.col,oninput:()=>{q.col=s.value;cfg();draw()}}),
@@ -214,12 +280,16 @@ function check(){const w=[],V=S.vol;if(S.pts.length){const cx=V?cen(V)[0]:0,bad=
   if(a.length)w.push(a.length+' contact(s) lie in the region removed by defacing, so the T1 is blank there: '+a.join(', ')+'. Check the coordinates. To see the T1 there, use "Load the next T1 without defacing" under Display.');
   if(b.length)w.push(b.length+' contact(s) lie within '+DEF_NEAR+' mm of the region removed by defacing: '+b.join(', ')+'. Check that no brain was removed there.')}
  if(V){const o=S.pts.filter(p=>mulv(V.I,sub(p.p,V.t)).some((c,i)=>c<0||c>V.dims[i]-1)).length;if(o)w.push(o+' contact(s) fall outside the T1 volume.')}}
+ const M=meshes();if(M.length){const lo=M.filter(m=>mdisp(m).lost);
+  if(lo.length&&(S.pts.length||S.vol))w.push('The brain surface could not be moved to the T1 coordinates: its file has no c_ras and no FreeSurfer-conformed T1 (T1.mgz, orig.mgz or brainmask.mgz) is loaded. It is shown in FreeSurfer surface coordinates (tkrRAS) and may be shifted against the contacts.');
+  if(S.pts.length){const B=mbox(M),o=S.pts.filter(p=>p.p.some((c,a)=>c<B[a][0]-15||c>B[a][1]+15)).length;if(o>S.pts.length/2)w.push(o+' of '+S.pts.length+' contacts lie more than 15 mm outside the brain surface. Check that the surface and the contacts belong to the same patient, and the tkrRAS box under Display.')}}
  $('#warn').replaceChildren(...w.map(t=>E('div',{textContent:'⚠ '+t})))}
 const HL=/^__EMPTY(_\d+)?$/; /* SheetJS's name for a column without a header. Empty ones left over from earlier imports are removed */
-function ui(){S.props=S.props.filter(q=>!HL.test(q.k)||S.pts.some(p=>p.v[q.k]!==undefined)).map(fixP);$('#sn').value=S.name;$('#rad').checked=S.rad;$('#tkr').checked=S.tkr;document.querySelectorAll('.fl').forEach((c,i)=>c.checked=S.flip[i]<0);renderProps();renderTbl();check();draw();persist()}
+function ui(){S.props=S.props.filter(q=>!HL.test(q.k)||S.pts.some(p=>p.v[q.k]!==undefined)).map(fixP);$('#sn').value=S.name;$('#rad').checked=S.rad;$('#tkr').checked=S.tkr;document.querySelectorAll('.fl').forEach((c,i)=>c.checked=S.flip[i]<0);const VM=S.mode=='vals';document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m==S.mode));$('#psum').textContent=VM?'Values and legend':'Properties and legend';$('#padd').hidden=VM;
+ renderProps();renderTbl();check();draw();persist()}
 
 /* ---------- import ---------- */
-function kind(u){if(u[0]==31&&u[1]==139||isMgh(u))return'nii';if(u.length>348&&u[344]==110&&u[345]==43&&u[346]==49)return'nii';
+function kind(u){if(isSurf(u))return'srf';if(u[0]==31&&u[1]==139||isMgh(u))return'nii';if(u.length>348&&u[344]==110&&u[345]==43&&u[346]==49)return'nii';
  if(u[0]==80&&u[1]==75){try{if(fflate.unzipSync(u,{filter:f=>f.name=='manifest.json'})['manifest.json'])return'ses'}catch{}return'tbl'}
  return new TextDecoder().decode(u.subarray(0,1e6)).includes('LOCATION_LIST')?'pom':'tbl'}
 /* the columns of a table that are not names or coordinates. key = contact name of a row, drop = columns to leave out */
@@ -227,18 +297,28 @@ function impProps(R,cols,key,drop){
  const by=new Map(S.pts.map(p=>[p.n.toUpperCase(),p])),un=[],hit=new Map(),named=R.filter(key);
  for(const r of named){const p=by.get(key(r).toUpperCase());p?hit.set(p,r):un.push(key(r))}
  /* yes/no columns become tick boxes, other columns free text. A property that already holds ticks, or a tick-box property that gets any yes/no, stays a tick box */
- const yn=s=>/^(y|yes|1|true)$/i.test(s)?1:/^(n|no|0|false)$/i.test(s)?0:undefined,txt=[],cell=(r,c)=>String(r[c]).trim();
+ const yn=s=>/^(y|yes|1|true)$/i.test(s)?1:/^(n|no|0|false)$/i.test(s)?0:undefined,txt=[],cell=(r,c)=>String(r[c]).trim(),vn=[];
+ /* numbers: NaN, NA and n/a count as missing. A column of numbers that are not all 0 or 1 becomes a value (shown by colour or size in Values mode) */
+ const NUM=/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/,NA=/^(nan|na|n\/a)$/i;
  for(const c of cols){const k=c.replace(/\s*[,\n]\s*/g,' ').trim();if(drop(c)||RES.test(k))continue;
   const F=named.map(r=>cell(r,c)).filter(Boolean),b=F.filter(s=>yn(s)!==undefined).length;
   if(!k||HL.test(k)){S.props=S.props.filter(q=>q.k!==k);S.pts.forEach(p=>{delete p.v[k];if(p.w)delete p.w[k]});if(F.length)note('A column without a header was skipped ('+F.length+' value(s)). Give it a header to load it.',1);continue}
   if(!F.length)continue; /* empty column: skipped, existing values stay */
   let q=S.props.find(q=>q.k.toLowerCase()==k.toLowerCase());
+  const G=F.filter(s=>!NA.test(s));
+  if(G.length&&G.every(s=>NUM.test(s))&&G.some(s=>+s!==0&&+s!==1)&&!(q&&S.pts.some(p=>p.v[q.k]!==undefined))){
+   if(q)S.props=S.props.filter(o=>o!==q);let w=S.vals.find(o=>o.k.toLowerCase()==k.toLowerCase());
+   if(!w)S.vals.push(w={k,cm:'viridis',rev:false,auto:true,lo:0,hi:1});
+   S.pts.forEach(p=>{if(p.f)delete p.f[w.k]});for(const[p,r]of hit){const s=cell(r,c);if(NUM.test(s))(p.f||(p.f={}))[w.k]=+s}
+   if(CM(w.cm).d&&!vNeg(w))w.cm='viridis'; /* diverging maps only for values below 0 */
+   vn.push(w.k);continue}
   if(!q){S.props.push(q={k,shape:'circle',col:PAL[S.props.length%PAL.length],on:true,txt:b<F.length});if(q.txt&&b)note(k+' has other values besides yes/no, so it was read as free text.')}
   else if(!q.txt&&!b&&!S.pts.some(p=>p.v[q.k]!==undefined))q.txt=true;
   for(const[p,r]of hit){const s=cell(r,c);if(p.w)delete p.w[q.k];if(!q.txt)p.v[q.k]=yn(s);else if(s)p.v[q.k]=s;else delete p.v[q.k]}
   if(!q.txt&&b<F.length)note(k+' has tick boxes: '+(F.length-b)+' value(s) that are not yes/no were left blank.',1);
   if(q.txt){const V=S.pts.filter(p=>p.v[q.k]);if(V.length&&V.every(p=>yn(p.v[q.k])!==undefined)){V.forEach(p=>{p.v[q.k]=yn(p.v[q.k])});q.txt=false}}
   if(q.txt)txt.push(q.k)}
+ if(vn.length){if(!S.vals.some(q=>q.k==S.vc))S.vc=vn[0];S.mode='vals';note('Read as values: '+vn.join(', ')+'. The markers now show values (switch with Properties / Values above the views); choose the colour map and size in the legend on the right.')}
  if(txt.length)note('Read as free text: '+txt.join(', ')+'. Make sure these columns do not contain patient identifiers: they are saved and exported.');
  cfg();note('Property table: '+hit.size+' contacts matched; '+(S.pts.length-hit.size)+' contacts without a row.');
  if(un.length)note(un.length+' table rows matched no contact: '+un.slice(0,12).join(', ')+(un.length>12?', …':''),1)}
@@ -248,7 +328,7 @@ function impCurry(R,cols,cl,cs){
  const old=new Map(S.pts.map(p=>[p.n.toUpperCase(),p])),P=[],seen=new Set();
  R.forEach((r,k)=>{const n=String(r[cl]).trim(),p0=cs.map(c=>r[c]===''?NaN:Number(r[c]));if(!n||p0.some(isNaN))return;const u=n.toUpperCase(),o=old.get(u),m=n.match(/^(.*?)(\d+)$/);
   if(seen.has(u))throw Error('The Curry spreadsheet lists '+n+' more than once. Nothing was changed.');
-  seen.add(u);P.push({n:o?o.n:n,e:o?o.e:m?m[1]:n,i:o?o.i:m?+m[2]:k+1,p0,p:[...p0],v:o?o.v:{},w:o?o.w:undefined})});
+  seen.add(u);P.push({n:o?o.n:n,e:o?o.e:m?m[1]:n,i:o?o.i:m?+m[2]:k+1,p0,p:[...p0],v:o?o.v:{},w:o?o.w:undefined,f:o?o.f:undefined})});
  if(!P.length)throw Error('No rows with a label and numeric x, y and z in the Curry spreadsheet.');
  const miss=S.pts.filter(p=>!seen.has(p.n.toUpperCase())).map(p=>p.n);
  if(miss.length)throw Error(miss.length+' loaded contacts are not in the Curry spreadsheet ('+miss.slice(0,12).join(', ')+(miss.length>12?', …':'')+'). Nothing was changed. If it belongs to another patient, use Unload data first.');
@@ -273,12 +353,22 @@ function impTbl(buf){
  impProps(R,cols,key,c=>c===(nk||cols[0]))}
 /* fail closed: a T1 whose face could not be removed is not shown or stored. The other files still load */
 async function noFace(V){try{await deface(V);return true}catch(e){S.vol=null;note('The T1 was not loaded, because its face could not be removed: '+e.message+'. To view it anyway, tick "Load the next T1 without defacing" under Display and load the T1 file again.',1);return false}}
-async function ingest(files){try{$('#msg').replaceChildren();
- for(const f of files){await prog('Reading file…');const b=new Uint8Array(await f.arrayBuffer()),k=kind(b);
+/* a table that gives contact coordinates (Curry spreadsheet, or X, Y, Z columns) is loaded before the other tables */
+function coordTbl(u){try{const wb=rdTbl(u),h=(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1})[0]||[]).map(c=>String(c).trim().toLowerCase());return h.includes('x [mm]')||['x','y','z'].every(c=>h.includes(c))}catch{return false}}
+/* files are loaded in this order, whatever the order they were chosen in: session, T1, contacts, surfaces, other tables */
+const RANK={ses:0,nii:1,pom:2,ctb:3,srf:4,tbl:5};
+async function ingest(files){try{$('#msg').replaceChildren();const F=[];
+ for(const f of files){await prog('Reading file…');const b=new Uint8Array(await f.arrayBuffer());let k=kind(b);if(k=='tbl'&&files.length>1&&coordTbl(b))k='ctb';F.push({b,k})}
+ F.sort((a,b)=>RANK[a.k]-RANK[b.k]);
+ for(const{b,k}of F){
   if(k=='nii'){await prog('Removing identifying header fields…');const r=b[0]==31&&b[1]==139?await gunzip(b):b,V=parseNii(isMgh(r)?mgh2nii(r):r);
    if($('#raw').checked){$('#raw').checked=false;V.face=true;setVol(V);note('T1 loaded for viewing only. Header scrubbed, face NOT removed.',1)}
    else if(await noFace(V)){setVol(V);note('T1 loaded. Header scrubbed and face removed. Check the T1 planes before sharing anything.')}}
   else if(k=='ses')await loadSes(b);
+  else if(k=='srf'){await prog('Reading the brain surface…');const m=parseSurf(b);
+   if(m.sphere){note('A spherical FreeSurfer surface (for example sphere or sphere.reg) was not loaded: its coordinates do not match the brain. Load lh.pial and rh.pial.',1);continue}
+   const had=!!S.mesh[m.hemi];S.mesh[m.hemi]=m;S.sf=true;S.sfH[m.hemi]=true;
+   note((m.hemi=='lh'?'Left':'Right')+' brain surface loaded ('+m.nv.toLocaleString()+' points)'+(had?', replacing the one loaded before':'')+'. Only its geometry was kept.')}
   else if(k=='pom'&&S.src=='curry'&&S.pts.length)note('The .pom was ignored: the contacts already have coordinates from a Curry spreadsheet. For another patient, use Unload data first.');
   else if(k=='pom'){await prog('Reading contacts…');const P=parsePom(new TextDecoder().decode(b));S.src='pom';setPts(P);note(S.pts.length+' contacts on '+eles().length+' electrodes.')}
   else{await prog('Importing table…');impTbl(b)}}}
@@ -288,14 +378,18 @@ async function ingest(files){try{$('#msg').replaceChildren();
 const csv=()=>'name,'+S.props.filter(q=>!q.txt).map(q=>q.k).join(',')+'\n'+S.pts.map(p=>p.n+','+S.props.filter(q=>!q.txt).map(q=>p.v[q.k]===undefined?'':p.v[q.k]).join(',')).join('\n');
 /* the T1 that may be saved: never one whose face is still there */
 const svol=()=>S.vol&&S.vol.def&&!S.vol.face?S.vol:null;
-async function pack(){const V=svol();if(!S.pts.length&&!V)throw Error('Nothing to save yet.');const en=fflate.strToU8,F={'manifest.json':en(JSON.stringify({v:2,name:S.name,deface:V?{M:V.def,ver:1}:undefined,flip:S.flip,tkr:S.tkr,src:S.src,rad:S.rad,props:S.props,sel:S.sel,wl:V&&V.wl,hide:[...S.hide],surf:S.surf,text:S.props.filter(q=>q.txt).map(q=>[q.k,S.pts.map(p=>p.v[q.k]||'')]),was:S.pts.some(p=>p.w&&Object.keys(p.w).length)?S.pts.map(p=>p.w||null):undefined})),
+async function pack(){const V=svol(),M=meshes();if(!S.pts.length&&!V&&!M.length)throw Error('Nothing to save yet.');const en=fflate.strToU8,F={'manifest.json':en(JSON.stringify({v:2,name:S.name,deface:V?{M:V.def,ver:1}:undefined,flip:S.flip,tkr:S.tkr,src:S.src,rad:S.rad,props:S.props,sel:S.sel,wl:V&&V.wl,hide:[...S.hide],surf:S.surf,text:S.props.filter(q=>q.txt).map(q=>[q.k,S.pts.map(p=>p.v[q.k]||'')]),mesh:M.map(m=>m.hemi),sf:S.sf,sfH:S.sfH,vals:S.vals,mode:S.mode,vc:S.vc,vs:S.vs,fv:S.vals.map(q=>[q.k,S.pts.map(p=>p.f&&p.f[q.k]!=null?p.f[q.k]:null)]),was:S.pts.some(p=>p.w&&Object.keys(p.w).length)?S.pts.map(p=>p.w||null):undefined})),
  'contacts.csv':en('name,x,y,z\n'+S.pts.map(p=>[p.n,...p.p0].join(',')).join('\n')),'properties.csv':en(csv())};
- if(V)F['t1.nii.gz']=[V.gz||(V.gz=await gzip(V.raw)),{level:0}];return fflate.zipSync(F)}
+ if(V)F['t1.nii.gz']=[V.gz||(V.gz=await gzip(V.raw)),{level:0}];for(const m of M)F['surf_'+m.hemi+'.bin.gz']=[m.gz||(m.gz=await gzip(packSurf(m))),{level:0}];return fflate.zipSync(F)}
 async function loadSes(u){await prog('Loading session…');const z=fflate.unzipSync(u),de=fflate.strFromU8,M=JSON.parse(de(z['manifest.json'])),L=de(z['contacts.csv']).trim().split('\n').slice(1),Pr=de(z['properties.csv']).trim().split('\n'),ks=Pr[0].split(',').slice(1);
  S.name=typeof M.name=='string'?M.name:'';S.vol=null;S.mig=false;S.props=M.props;S.flip=M.flip;S.tkr=!!M.tkr;S.src=M.src||null;S.rad=M.rad;
  setPts(L.map((l,k)=>{const[n,x,y,w]=l.split(','),m=n.match(/^(.*?)(\d+)$/),v={};Pr[k+1].split(',').slice(1).forEach((s,j)=>{if(s!=='')v[ks[j]]=+s});return{n,e:m?m[1]:n,i:m?+m[2]:k+1,p0:[+x,+y,+w],p:[0,0,0],v}}));
  for(const[k,L]of M.text||[])L.forEach((s,i)=>{if(s&&S.pts[i])S.pts[i].v[k]=s});
  (M.was||[]).forEach((w,i)=>{if(w&&S.pts[i])S.pts[i].w=w});S.hide=new Set(M.hide||[]);S.surf=M.surf||S.surf;
+ S.vals=Array.isArray(M.vals)?M.vals:[];for(const[k,L]of M.fv||[])L.forEach((v,i)=>{if(v!=null&&S.pts[i])(S.pts[i].f||(S.pts[i].f={}))[k]=+v});
+ const vk=k=>S.vals.some(q=>q.k==k)?k:'';S.vc=vk(M.vc);S.vs=vk(M.vs);S.mode=M.mode=='vals'?'vals':'props';
+ S.mesh={};for(const h of M.mesh||[]){const g=z['surf_'+h+'.bin.gz'];if(!g)continue;await prog('Loading the brain surface…');const m=unpackSurf(await gunzip(g));m.gz=g;S.mesh[m.hemi]=m}
+ S.sf=meshes().length>0&&M.sf!==false;if(M.sfH)S.sfH={lh:M.sfH.lh!==false,rh:M.sfH.rh!==false};
  if(z['t1.nii.gz']){await prog('Loading T1…');const V=parseNii(await gunzip(z['t1.nii.gz']));if(M.wl)V.wl=M.wl;
   if(M.deface){V.def=M.deface.M;V.gz=z['t1.nii.gz'];await defTpl().catch(()=>note('The defacing template could not be loaded, so contacts are not checked against the removed region.',1));setVol(V)}
   else if(await noFace(V)){setVol(V);S.mig=true;note('This session was saved before version 2 with the face in the T1. The face has now been removed here. A session file on your disk is unchanged: export it again and delete the old one.')}}
@@ -312,7 +406,7 @@ function sesList(){$('#ses').replaceChildren(...lsGet().map(s=>E('div',{classNam
 /* download name: the session name with characters that are not allowed in file names replaced, or the generic name */
 const fname=(end,gen)=>{const n=S.name.trim().replace(/[\s\\/:*?"<>|\x00-\x1f]+/g,'_').replace(/^\.+/,'');return n?n+end:gen};
 function dl(blob,name){const a=E('a',{href:URL.createObjectURL(blob),download:name});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e4)}
-const rows=b=>S.pts.map(p=>{const r={Name:p.n,Electrode:p.e,Contact:p.i,X:p.p[0],Y:p.p[1],Z:p.p[2]};S.props.forEach(q=>r[q.k]=b?'':q.txt?p.v[q.k]||'':p.v[q.k]===1?'yes':p.v[q.k]===0?'no':'');return r});
+const rows=b=>S.pts.map(p=>{const r={Name:p.n,Electrode:p.e,Contact:p.i,X:p.p[0],Y:p.p[1],Z:p.p[2]};S.props.forEach(q=>r[q.k]=b?'':q.txt?p.v[q.k]||'':p.v[q.k]===1?'yes':p.v[q.k]===0?'no':'');S.vals.forEach(q=>{const v=vOf(q,p);r[q.k]=b||v==null?'':v});return r});
 function xl(b){if(!S.pts.length)return note('Load contacts first.',1);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows(b)),'Contacts');XLSX.writeFile(wb,b?fname('_unlabeled_coordinates.xlsx','iEEGrev_unlabeled_coordinates.xlsx'):fname('.xlsx','iEEGrev.xlsx'))}
 /* ---------- PowerPoint of the contacts on the T1 ----------
    Legend, then per electrode its deepest and most superficial contact, then per contact, then the along-electrode view of each depth electrode.
@@ -354,8 +448,9 @@ function pLoc(sl,q,E2){const mx=Math.max(...E2.flatMap(P=>P.map(([p])=>p.i))),N=
 /* the T1 planes slides, written through out.addSlide(): PptxGenJS for the deck, or the PNG writer (out.png set), which gets
    no locations table. Each slide carries a file name (sl.fn) for the PNG export. Returns the number of electrodes. */
 async function t1Deck(out,what){const V=S.vol;
- const keep={sel:S.sel,cur:[...S.cur],rot:[...S.rot],hide:S.hide,zt:{k:S.zt.k,o:[...S.zt.o]},za:{k:S.za.k,o:[...S.za.o]},ao:[...S.ao]};
- try{S.hide=new Set();
+ const keep={mode:S.mode,sel:S.sel,cur:[...S.cur],rot:[...S.rot],hide:S.hide,zt:{k:S.zt.k,o:[...S.zt.o]},za:{k:S.za.k,o:[...S.za.o]},ao:[...S.ao]};
+/* the exports always show the properties, as before */
+ try{S.hide=new Set();S.mode='props';
   const fov=S.zt.k>1?t1fov(V)/S.zt.k:60,E2=eles().map(e=>S.pts.map((p,i)=>[p,i]).filter(([p])=>p.e==e).sort((a,b)=>a[0].i-b[0].i)),
    D=E2.filter(P=>{const a=axis(P[0][0].e);return a&&!S.surf[P[0][0].e]}),tot=E2.length+S.pts.length+D.length;let n=0,k=0;
   const step=async t=>{await prog('Making the '+what+': '+t+'…',n++/tot)},
@@ -404,10 +499,15 @@ $('#rad').onchange=e=>{S.rad=e.target.checked;cfg();draw()};$('#lbl').onchange=e
 const csSet=(v,init)=>{S.cs=Math.round(v*10)/10;$('#cs').value=S.cs;$('#csv').value=S.cs.toFixed(1)+'×';if(!init){cfg();draw()}};csSet(S.cs,1);
 $('#cs').oninput=e=>csSet(+e.target.value);$('#cs').ondblclick=$('#csd').onclick=()=>csSet(1);
 $('#sl').onchange=e=>{S.sl=e.target.checked;draw()};
+$('#sf').onchange=e=>{S.sf=e.target.checked;draw();persist()};
+for(const h of['lh','rh'])$('#sf_'+h).onchange=e=>{S.sfH[h]=e.target.checked;draw();persist()};
+$('#sfa').oninput=e=>{S.sfA=+e.target.value;cfg();draw()};$('#sfc').oninput=e=>{S.sfC=e.target.value;cfg();draw()};
+$('#sfd').onclick=()=>{S.sfA=.4;S.sfC='#d9d2c5';cfg();draw()};
 document.querySelectorAll('.so').forEach(c=>{c.checked=true;c.onchange=()=>{S.slOn[+c.dataset.x]=c.checked;draw()}});
 document.querySelectorAll('.sr').forEach(r=>r.oninput=()=>{S.cur[+r.dataset.x]=+r.value;draw()});
 $('#lo').oninput=$('#hi').oninput=()=>{if(S.vol){S.vol.wl=[+$('#lo').value,+$('#hi').value];if(S.vol.wl[1]<=S.vol.wl[0])S.vol.wl[1]=S.vol.wl[0]+1;draw()}};
 document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{S.view=b.dataset.v;draw()});
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{S.mode=b.dataset.m;ui()});
 const step=d=>{const e=S.pts[S.sel]&&S.pts[S.sel].e,P=S.pts.map((q,i)=>[q,i]).filter(([q])=>q.e==e).sort((a,b)=>a[0].i-b[0].i),k=P.findIndex(([,i])=>i==S.sel)+d;if(P[k])selp(P[k][1])};
 $('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);
 /* Ctrl (or Cmd) + scroll: zoom, keeping the point under the pointer in place. Returns false for a plain scroll. lo = smallest factor: the along-electrode view starts as a close-up, so it can also zoom out to the whole head */
@@ -436,7 +536,7 @@ $('#sn').oninput=e=>{S.name=e.target.value;persist()};
 $('#bs').onclick=()=>guard(async()=>{await prog('Packing session…');dl(new Blob([await pack()]),fname('.ieegrev','session.ieegrev'));if(left())note(left().trim(),1)});
 $('#bb').onclick=()=>guard(async()=>{await prog('Saving in browser…');const name=S.name.trim(),u=await pack(),L=lsGet(),id=L.reduce((m,s)=>Math.max(m,s.id),0)+1;await kv('readwrite',o=>o.put(u,id));L.push({id,d:1,name,at:new Date().toISOString().slice(0,16).replace('T',' ')});localStorage.setItem('ieegrev.ses',JSON.stringify(L));sesList();note('Saved in this browser as Session '+id+(name?': '+name:'')+'.'+left())});
 $('#bx').onclick=()=>xl(0);$('#bp').onclick=()=>guard(pptT1);$('#bn').onclick=()=>guard(pngT1);$('#bt').onclick=()=>xl(1);
-const unload=()=>{zoom0();S.name='';S.vol=null;S.tkr=false;S.src=null;S.pts=[];S.sel=-1;S.hide.clear();S.open.clear();$('#msg').replaceChildren()};
+const unload=()=>{zoom0();S.name='';S.vol=null;S.mesh={};S.sf=false;S.vals=[];S.mode='props';S.vc=S.vs='';S.tkr=false;S.src=null;S.pts=[];S.sel=-1;S.hide.clear();S.open.clear();$('#msg').replaceChildren()};
 $('#br').onclick=()=>{if(!confirm('Unload the T1, contacts and session name from this page and remove the automatic working copy kept in this browser? Sessions you saved yourself are not affected.'))return;unload();ui()};
 $('#bc').onclick=()=>guard(async()=>{if(!confirm('Clear cache? This deletes everything stored in this browser (the working copy, saved sessions, custom properties and display settings) and unloads the page.'))return;
  clearTimeout(pt);await new Promise(r=>{const q=indexedDB.deleteDatabase('ieegrev');q.onsuccess=q.onerror=q.onblocked=r});localStorage.clear();
