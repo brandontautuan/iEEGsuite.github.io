@@ -104,14 +104,18 @@ const SZ={normal:1,large:1.5,small:.7};
 /* marker radius in mm, the same in every view, so markers grow and shrink with zoom like the anatomy (at least 2 px, so they stay visible in whole-head views) */
 /* marker radius in mm at 1x: 2 mm across, the length of a common sEEG contact */
 const RMM=1;
-/* sw: edge width of the selected contact. The green edge takes the place of the white one: same outer edge (r + 0.75 px), growing inward when wider */
+/* edge width as a share of the marker's diameter: EDGE for the white edge, EDGES for the green edge of the selected contact and for hollow rings.
+   The edge is drawn inside the marker, so the marker keeps its size in mm. m: smallest width in px */
+const EDGE=.05,EDGES=.15;
+function edge(x,X,Y,r,s,col='#fff',f=EDGE,m=0){const w=Math.min(r,Math.max(m,f*2*r));pth(x,X,Y,r-w/2,s);x.lineWidth=w;x.strokeStyle=col;x.stroke()}
+/* sw: 0, or for the selected contact the smallest width of its green edge in px, so that it can be found in whole-head views */
 function mk(x,X,Y,r,p,a=1,sw=0){if(S.mode=='vals')return mkV(x,X,Y,r,p,a,sw);const on=S.props.filter(q=>q.on&&!q.txt&&p.v[q.k]===1),sh=on.filter(q=>q.by=='shape'&&q.shape!='circle'),sz=on.find(q=>SZ[q.size]&&q.size!='normal'),co=on.filter(q=>q.by!='shape'),s0=sh[0]?sh[0].shape:'circle';
  if(sz)r*=SZ[sz.size]||1;
  x.globalAlpha=a;pth(x,X,Y,r,s0);
  if(co.length){x.save();x.clip();co.forEach((q,i)=>{x.fillStyle=q.col;x.fillRect(X-r*1.4+i*2.8*r/co.length,Y-r*1.4,2.8*r/co.length+1,2.8*r)});x.restore();pth(x,X,Y,r,s0)}
  else{x.fillStyle='#8b95a5';x.fill()}
- if(sw){const w=Math.max(0.75,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,s0);x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle='#fff';x.stroke()}
- if(sh[1]){pth(x,X+r,Y-r,r*.55,sh[1].shape);x.fillStyle='#8b95a5';x.fill();x.lineWidth=1.5;x.strokeStyle='#fff';x.stroke()}x.globalAlpha=1}
+ if(sw)edge(x,X,Y,r,s0,'#22c55e',EDGES,sw);else edge(x,X,Y,r,s0);
+ if(sh[1]){pth(x,X+r,Y-r,r*.55,sh[1].shape);x.fillStyle='#8b95a5';x.fill();edge(x,X+r,Y-r,r*.55,sh[1].shape)}x.globalAlpha=1}
 /* ---------- values ----------
    q: {k name, cm colour map, rev reversed, auto range, lo, hi}. Range: lowest to highest value, or as typed; a diverging map is centred at 0 (-m to m).
    Size: 0.5 to 2 times the marker, linear over the range. A contact without the colour value is a hollow grey ring; without the size value, the smallest size */
@@ -123,7 +127,7 @@ const vt=(q,v,R=vr(q))=>v==null?null:R[1]>R[0]?Math.max(0,Math.min(1,(v-R[0])/(R
 function vcol(q,t){const s=CM(q.cm).s;if(q.rev)t=1-t;const f=t*(s.length-1),i=Math.min(s.length-2,Math.floor(f)),g=f-i;return'rgb('+[0,1,2].map(c=>Math.round(s[i][c]*(1-g)+s[i+1][c]*g)).join()+')'}
 function mkV(x,X,Y,r,p,a,sw){const c=vq(S.vc),z=vq(S.vs);if(z){const t=vt(z,vOf(z,p));r*=t==null?.5:.5+1.5*t}
  const v=c?vOf(c,p):null,hol=c&&v==null;x.globalAlpha=a;pth(x,X,Y,r,'circle');if(!hol){x.fillStyle=c?vcol(c,vt(c,v)):'#8b95a5';x.fill()}
- if(sw){const w=Math.max(0.75,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,'circle');x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle=hol?'#8b95a5':'#fff';x.stroke()}x.globalAlpha=1}
+ if(sw)edge(x,X,Y,r,'circle','#22c55e',EDGES,sw);else if(hol)edge(x,X,Y,r,'circle','#8b95a5',EDGES);else edge(x,X,Y,r,'circle');x.globalAlpha=1}
 /* lab: label in the top-left corner. Markers, ring and letters scale with the canvas (the page uses 320 px) */
 function plane(cv,c,u,v,fov,cross,lr,lab){
  const N=cv.width,x=cv.getContext('2d'),s=fov/N,V=S.vol,k=N/320;
@@ -133,7 +137,7 @@ function plane(cv,c,u,v,fov,cross,lr,lab){
  cv._g={c,u,v,s,N};const n=crs(u,v);
  if(cross){const d=sub(S.cur,c),X=N/2+dot(d,u)/s,Y=N/2-dot(d,v)/s;x.strokeStyle='rgba(127,178,255,.8)';x.lineWidth=1;x.beginPath();x.moveTo(X,0);x.lineTo(X,N);x.moveTo(0,Y);x.lineTo(N,Y);x.stroke()}
  const sp=S.pts[S.sel];
- for(const p of vis()){const d=sub(p.p,c),z=Math.abs(dot(d,n)),a=z<=1.5?1:z<=6?.3:0;if(!a)continue;const X=N/2+dot(d,u)/s,Y=N/2-dot(d,v)/s,r=Math.max(2*k,RMM*S.cs/s);mk(x,X,Y,r,p,a,p===sp&&a==1?2.5*k:0)}
+ for(const p of vis()){const d=sub(p.p,c),z=Math.abs(dot(d,n)),a=z<=1.5?1:z<=6?.3:0;if(!a)continue;const X=N/2+dot(d,u)/s,Y=N/2-dot(d,v)/s,r=Math.max(2*k,RMM*S.cs/s);mk(x,X,Y,r,p,a,p===sp&&a==1?k:0)}
  x.fillStyle='#fff';x.font='bold '+14*k+'px system-ui';
  if(lr){x.fillText(S.rad?'R':'L',6*k,N/2);x.fillText(S.rad?'L':'R',N-16*k,N/2)}
  if(lab)x.fillText(lab,6*k,18*k)}
@@ -207,7 +211,7 @@ function d3(cv=$('#c3d'),lab){const x=cv.getContext('2d'),W=cv.width,H=cv.height
   if(S.lbl){x.fillStyle='#98a6ba';x.font='12px system-ui';x.fillText(e,b.X+6,b.Y)}}
  const L=S.pts.map((p,i)=>({i,...pj(p.p)})).filter(q=>!S.hide.has(S.pts[q.i].e)).sort((a,b)=>a.z-b.z);S._pj=L;
  const rm=Math.max(2*ks,RMM*S.cs*k);
- for(const q of L){mk(x,q.X,q.Y,rm,S.pts[q.i],top?fade(S.pts[q.i].p,q):1,q.i==S.sel?2.5*ks:0)}
+ for(const q of L){mk(x,q.X,q.Y,rm,S.pts[q.i],top?fade(S.pts[q.i].p,q):1,q.i==S.sel?ks:0)}
  if(top)ori();if(lab){x.fillStyle='#fff';x.font='bold '+14*ks+'px system-ui';x.fillText(lab,8*ks,20*ks)}}
 function sfUi(){const M=meshes(),on=S.sf&&M.length>0;$('#sf').disabled=!M.length;$('#sf').checked=on;$('#sfp').hidden=!on;
  for(const h of['lh','rh']){const c=$('#sf_'+h);c.disabled=!S.mesh[h];c.checked=!!S.mesh[h]&&S.sfH[h]}
@@ -262,7 +266,7 @@ function renderVals(){const B=$('#props');
 function bar(q){const cv=E('canvas',{width:340,height:44,className:'vbar'}),x=cv.getContext('2d'),R=vr(q);for(let i=0;i<320;i++){x.fillStyle=vcol(q,i/319);x.fillRect(10+i,4,1,16)}
  x.fillStyle='#cbd5e1';x.font='12px system-ui';x.textBaseline='top';[[0,'left'],[.5,'center'],[1,'right']].forEach(([t,a])=>{x.textAlign=a;x.fillText(fmt(R[0]+(R[1]-R[0])*t),10+320*t,24)});return cv}
 function sbar(q){const cv=E('canvas',{width:340,height:72,className:'vbar'}),x=cv.getContext('2d'),R=vr(q);x.font='12px system-ui';x.fillStyle='#cbd5e1';x.textBaseline='top';x.fillText('Size: '+q.k,10,2);x.textAlign='center';
- [0,.5,1].forEach((t,j)=>{const X=40+j*130;x.beginPath();x.arc(X,36,6*(.5+1.5*t),0,7);x.fillStyle='#8b95a5';x.fill();x.strokeStyle='#fff';x.lineWidth=1.5;x.stroke();x.fillStyle='#cbd5e1';x.fillText(fmt(R[0]+(R[1]-R[0])*t),X,54)});return cv}
+ [0,.5,1].forEach((t,j)=>{const X=40+j*130,r=6*(.5+1.5*t);pth(x,X,36,r,'circle');x.fillStyle='#8b95a5';x.fill();edge(x,X,36,r,'circle');x.fillStyle='#cbd5e1';x.fillText(fmt(R[0]+(R[1]-R[0])*t),X,54)});return cv}
 function renderProps(){if(S.mode=='vals')return renderVals();$('#props').replaceChildren(...S.props.map((q,n)=>{const cb=E('input',{type:'checkbox',checked:q.on,title:'Show',onchange:()=>{q.on=cb.checked;cfg();ui()}}),
  opt=(L,v)=>L.map(o=>E('option',{value:o,textContent:o,selected:v==o})),bs=q.by=='shape',
  by=E('select',{title:'Mark by shape or by colour',onchange:()=>{q.by=by.value;cfg();ui()}},E('option',{value:'color',textContent:'Colour',selected:!bs}),E('option',{value:'shape',textContent:'Shape',selected:bs})),
