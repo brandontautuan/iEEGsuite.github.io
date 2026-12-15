@@ -7,7 +7,7 @@ Visualization tools to plan and review human intracranial EEG. Live at https://i
 | Tool | What it does | File | Guide |
 |---|---|---|---|
 | **iEEGmap** (https://ieegsuite.github.io/ieegmap/) | Interactive 2D planning of intracranial EEG electrodes on a brain figure. | `.ieegmap` | [docs/iEEGmap.md](docs/iEEGmap.md) |
-| **iEEGreview** (https://ieegsuite.github.io/ieegreview/) | Review results per contact on the patient's T1 (shapes and colors per finding). | `.ieegrev` | [docs/iEEGreview.md](docs/iEEGreview.md) |
+| **iEEGreview** (https://ieegsuite.github.io/ieegreview/) | Review results per contact on the patient's T1 and FreeSurfer brain surface (shapes and colors per finding, colour maps and sizes for values such as IED rate). | `.ieegrev` | [docs/iEEGreview.md](docs/iEEGreview.md) |
 
 The welcome page has one section per tool: start new, restore or discard the previous session, or import a saved file. iEEGmap began as sEEGmap: https://seegmap.github.io now forwards to iEEGmap, and the original version stays online at https://seegmap.github.io/legacy/. iEEGmap still opens old `.seegmap` and `.seegplan` files.
 
