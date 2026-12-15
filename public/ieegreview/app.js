@@ -110,7 +110,7 @@ function mk(x,X,Y,r,p,a=1,sw=0){if(S.mode=='vals')return mkV(x,X,Y,r,p,a,sw);con
  x.globalAlpha=a;pth(x,X,Y,r,s0);
  if(co.length){x.save();x.clip();co.forEach((q,i)=>{x.fillStyle=q.col;x.fillRect(X-r*1.4+i*2.8*r/co.length,Y-r*1.4,2.8*r/co.length+1,2.8*r)});x.restore();pth(x,X,Y,r,s0)}
  else{x.fillStyle='#8b95a5';x.fill()}
- if(sw){const w=Math.max(1.5,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,s0);x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle='#fff';x.stroke()}
+ if(sw){const w=Math.max(0.75,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,s0);x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle='#fff';x.stroke()}
  if(sh[1]){pth(x,X+r,Y-r,r*.55,sh[1].shape);x.fillStyle='#8b95a5';x.fill();x.lineWidth=1.5;x.strokeStyle='#fff';x.stroke()}x.globalAlpha=1}
 /* ---------- values ----------
    q: {k name, cm colour map, rev reversed, auto range, lo, hi}. Range: lowest to highest value, or as typed; a diverging map is centred at 0 (-m to m).
@@ -123,7 +123,7 @@ const vt=(q,v,R=vr(q))=>v==null?null:R[1]>R[0]?Math.max(0,Math.min(1,(v-R[0])/(R
 function vcol(q,t){const s=CM(q.cm).s;if(q.rev)t=1-t;const f=t*(s.length-1),i=Math.min(s.length-2,Math.floor(f)),g=f-i;return'rgb('+[0,1,2].map(c=>Math.round(s[i][c]*(1-g)+s[i+1][c]*g)).join()+')'}
 function mkV(x,X,Y,r,p,a,sw){const c=vq(S.vc),z=vq(S.vs);if(z){const t=vt(z,vOf(z,p));r*=t==null?.5:.5+1.5*t}
  const v=c?vOf(c,p):null,hol=c&&v==null;x.globalAlpha=a;pth(x,X,Y,r,'circle');if(!hol){x.fillStyle=c?vcol(c,vt(c,v)):'#8b95a5';x.fill()}
- if(sw){const w=Math.max(1.5,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,'circle');x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle=hol?'#8b95a5':'#fff';x.stroke()}x.globalAlpha=1}
+ if(sw){const w=Math.max(0.75,Math.min(sw,r/2));pth(x,X,Y,r+.75-w/2,'circle');x.lineWidth=w;x.strokeStyle='#22c55e';x.stroke()}else{x.lineWidth=1.5;x.strokeStyle=hol?'#8b95a5':'#fff';x.stroke()}x.globalAlpha=1}
 /* lab: label in the top-left corner. Markers, ring and letters scale with the canvas (the page uses 320 px) */
 function plane(cv,c,u,v,fov,cross,lr,lab){
  const N=cv.width,x=cv.getContext('2d'),s=fov/N,V=S.vol,k=N/320;
