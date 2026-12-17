@@ -9,10 +9,11 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useStore } from "../store/useStore";
-import ElectrodeRow, { ROW_GRID_COLUMNS } from "./ElectrodeRow";
+import ElectrodeRow from "./ElectrodeRow";
 import AddElectrodeDialog from "./AddElectrodeDialog";
 import SketchPanel from "./SketchPanel";
 import TextPanel from "./TextPanel";
+import "../styles/electrode-panel.css";
 
 export default function ElectrodePanel() {
   const electrodes = useStore((s) => s.electrodes);
@@ -67,24 +68,33 @@ export default function ElectrodePanel() {
     });
   };
 
+  const applyToChecked = (action: (id: string) => void) => {
+    const { beginHistoryBatch, endHistoryBatch } = useStore.getState();
+    beginHistoryBatch();
+    try {
+      for (const e of electrodes) if (checkedIds.has(e.id)) action(e.id);
+    } finally {
+      endHistoryBatch();
+    }
+    setCheckedIds(new Set());
+  };
+
   const handleBulkMirror = () => {
     const failures: string[] = [];
-    checkedIds.forEach((id) => {
+    applyToChecked((id) => {
       const result = mirrorElectrode(id);
       if (!result.ok) {
         const e = electrodes.find((el) => el.id === id);
         failures.push(`${e?.name ?? id}: ${result.message}`);
       }
     });
-    setCheckedIds(new Set());
     if (failures.length) window.alert(`Some electrodes could not be mirrored:\n${failures.join("\n")}`);
   };
 
   const handleBulkDelete = () => {
     if (checkedCount === 0) return;
     if (!window.confirm(`Delete ${checkedCount} selected electrode${checkedCount === 1 ? "" : "s"}?`)) return;
-    checkedIds.forEach((id) => removeElectrode(id));
-    setCheckedIds(new Set());
+    applyToChecked(removeElectrode);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -100,8 +110,8 @@ export default function ElectrodePanel() {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      <div style={{ padding: "14px 16px 10px", display: "flex", flexDirection: "column", gap: 10 }}>
+    <div className="electrode-panel" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <div style={{ padding: "14px var(--panel-gutter) 10px", display: "flex", flexDirection: "column", gap: 10 }}>
         <button
           className="btn btn-primary"
           onClick={() => setShowAdd(true)}
@@ -145,8 +155,10 @@ export default function ElectrodePanel() {
 
         {checkedCount > 0 && (
           <div
+            className="electrode-bulk"
             style={{
               display: "flex",
+              flexWrap: "wrap",
               alignItems: "center",
               justifyContent: "space-between",
               gap: 8,
@@ -173,12 +185,10 @@ export default function ElectrodePanel() {
 
       {electrodes.length > 0 && (
         <div
+          className="electrode-columns"
           style={{
-            display: "grid",
-            gridTemplateColumns: ROW_GRID_COLUMNS,
-            gap: 6,
-            padding: "0 8px 6px",
-            margin: "0 16px",
+            padding: "0 8px 6px 11px",
+            margin: "0 var(--panel-gutter)",
             fontSize: 10.5,
             fontWeight: 700,
             textTransform: "uppercase",
@@ -198,14 +208,10 @@ export default function ElectrodePanel() {
             title="Select all"
             style={{ width: 14, height: 14, cursor: "pointer", justifySelf: "center" }}
           />
-          <span title="Toggle whether the target marker (X) shows on the canvas" style={{ justifySelf: "center" }}>
-            X
-          </span>
-          <span />
         </div>
       )}
 
-      <div className="scroll" style={{ flex: 1, minHeight: 0, padding: "0 16px 16px" }}>
+      <div className="scroll" style={{ flex: 1, minHeight: 0, padding: "0 var(--panel-gutter) 16px" }}>
         {filtered.length === 0 && (
           <div style={{ fontSize: 13, color: "var(--muted)", padding: "20px 4px", textAlign: "center" }}>
             {electrodes.length === 0 ? "No electrodes yet. Add your first one above." : "No matches."}

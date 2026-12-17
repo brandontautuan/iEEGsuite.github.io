@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import Papa from "papaparse";
 import { useStore } from "../store/useStore";
-import type { AnatomyRecord, FigureId } from "../types";
-import { FIGURES } from "../lib/figures";
+import type { AnatomyRecord, FigureId, LibraryId } from "../types";
+import { FIGURES, libraryFor } from "../lib/figures";
 import AnatomyBuilder from "../components/AnatomyBuilder";
 import FigureSegmented from "../components/FigureSegmented";
 import SuperiorInferiorBuilder from "../components/SuperiorInferiorBuilder";
@@ -20,10 +20,9 @@ const emptyDraft = {
 };
 
 export default function AnatomyLibraryPage() {
-  // Each figure has its own library. This page starts on the figure the planner is using,
-  // but browsing/editing here is independent of it -- it never switches the planner's figure.
+  // Browsing and editing libraries never switch the planner's figure.
   const activeFigure = useStore((s) => s.figure);
-  const [libFigure, setLibFigure] = useState<FigureId>(activeFigure);
+  const [libFigure, setLibFigure] = useState<LibraryId>(libraryFor(activeFigure));
   const cfg = FIGURES[libFigure];
   const anatomy = useStore((s) => s.libraries[libFigure].anatomy);
   const siRegions = useStore((s) => s.libraries[libFigure].siRegions);
@@ -78,8 +77,9 @@ export default function AnatomyLibraryPage() {
   };
 
   const chooseFigure = (id: FigureId) => {
-    if (id === libFigure) return;
-    setLibFigure(id);
+    const library = libraryFor(id);
+    if (library === libFigure) return;
+    setLibFigure(library);
     setQuery("");
     setNotice("");
     cancel();
@@ -89,7 +89,7 @@ export default function AnatomyLibraryPage() {
     if (
       !window.confirm(
         `Replace the ${cfg.label.toLowerCase()} library saved in this browser with the shipped defaults from ${cfg.libraryFile}?\n\n` +
-          "Any edits you made to this library here will be lost. The other figure's library is not affected."
+          "Any edits you made to this library here will be lost. The 3D and New figures share a library."
       )
     ) {
       return;
@@ -206,7 +206,7 @@ export default function AnatomyLibraryPage() {
 
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
         <span style={{ fontSize: 12.5, color: "var(--muted)" }}>Library for</span>
-        <FigureSegmented value={libFigure} onChange={chooseFigure} full />
+        <FigureSegmented value={libFigure} onChange={chooseFigure} full library />
         <span style={{ fontSize: 12, color: "var(--muted)" }}>
           {cfg.libraryFile} · {cfg.siRegionsFile}
         </span>

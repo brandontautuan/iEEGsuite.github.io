@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 import { useStore } from "./store/useStore";
-import { clearSession } from "./db/db";
 import Planner from "./pages/Planner";
 import Settings from "./pages/Settings";
 import AnatomyLibraryPage from "./pages/AnatomyLibrary";
@@ -11,10 +10,10 @@ export default function App() {
   const loadConfigs = useStore((s) => s.loadConfigs);
   const hydrateFromDB = useStore((s) => s.hydrateFromDB);
   const newPlan = useStore((s) => s.newPlan);
+  const planRevision = useStore((s) => s.planRevision);
 
   const handleDiscardSession = async () => {
     if (!window.confirm("This clears the saved plan from this browser. Continue?")) return;
-    await clearSession();
     await newPlan();
   };
 
@@ -61,7 +60,7 @@ export default function App() {
       <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <Routes>
           <Route path="/" element={<Navigate to="/planner" replace />} />
-          <Route path="/planner" element={<Planner />} />
+          <Route path="/planner" element={<Planner key={planRevision} />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/settings/anatomy" element={<AnatomyLibraryPage />} />
         </Routes>

@@ -37,13 +37,13 @@ export default function SketchPanel() {
                 background: isActive ? "var(--accent-soft)" : "transparent",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div className="annotation-title">
                 <input
+                  aria-label="Area name"
                   value={sk.label}
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => updateSketch(sk.id, { label: e.target.value })}
                   style={{
-                    flex: 1,
                     fontSize: 12.5,
                     fontWeight: 600,
                     border: "1px solid transparent",
@@ -73,14 +73,15 @@ export default function SketchPanel() {
                 </button>
               </div>
               {isActive && (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
+                <div className="annotation-controls" onClick={(e) => e.stopPropagation()}>
                   <input
                     type="color"
+                    aria-label="Area color"
                     value={sk.color}
                     onChange={(e) => updateSketch(sk.id, { color: e.target.value })}
                     style={{ width: 30, height: 26, padding: 2, cursor: "pointer" }}
                   />
-                  <label style={{ fontSize: 11, color: "var(--muted)", display: "flex", alignItems: "center", gap: 6, flex: 1 }}>
+                  <label>
                     Opacity
                     <input
                       type="range"
@@ -89,7 +90,6 @@ export default function SketchPanel() {
                       step={0.05}
                       value={sk.opacity}
                       onChange={(e) => updateSketch(sk.id, { opacity: Number(e.target.value) })}
-                      style={{ flex: 1 }}
                     />
                   </label>
                 </div>

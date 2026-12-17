@@ -3,15 +3,24 @@
 // currently selected FigureId), which is the single master coordinate system for the
 // whole workspace.
 
-export type Point = { x: number; y: number };
+export type Point = {
+  x: number;
+  y: number;
+  /** Depth in the unrotated template frame. Omitted for library points, null for the background. */
+  depth?: number | null;
+};
+
+/** Anatomy libraries use the native pixel coordinates of the two flat figures. */
+export type LibraryId = "legacy" | "v2";
 
 /**
- * Which brain figure a plan / library is drawn on.
+ * Which brain figure a plan is drawn on.
  *  - "legacy": the original brain-template.png (1770 x 1281 px)
  *  - "v2":     the newer, more detailed brain-template-v2.png (3147 x 1903 px)
+ *  - "3d":     reference template using the v2 library and canvas dimensions
  * Plans made before figures existed are always "legacy".
  */
-export type FigureId = "legacy" | "v2";
+export type FigureId = LibraryId | "3d";
 
 export type ElectrodeType = "lateral-medial" | "superior-inferior" | "grid";
 
@@ -33,12 +42,16 @@ export interface LateralMedialElectrode extends BaseElectrode {
   type: "lateral-medial";
   entry: Point;
   target: Point;
+  /** Optional count for evenly spaced schematic contacts in the 3D view. */
+  contactCount?: number;
 }
 
 export interface SuperiorInferiorElectrode extends BaseElectrode {
   type: "superior-inferior";
   lateralStart: Point;
   lateralEnd: Point;
+  /** Optional count for evenly spaced schematic contacts in the 3D view. */
+  contactCount?: number;
 }
 
 /**
@@ -106,7 +119,7 @@ export interface AnatomyRecord {
   electrodeName: string;
   fileOrder: number;
   /** Which figure's library this record belongs to. Missing on old records = "legacy". */
-  figure?: FigureId;
+  figure?: LibraryId;
 }
 
 export interface AppConfig {

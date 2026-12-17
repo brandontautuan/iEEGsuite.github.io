@@ -45,7 +45,7 @@
       446
     ],
     "preferredEntry": "Superior Frontal Gyrus",
-    "targetName": "Anterior insula - ASG (left)"
+    "targetName": "Anterior insula - ASG (right)"
   },
   "RPI": {
     "lateralStart": [
@@ -57,7 +57,7 @@
       436
     ],
     "preferredEntry": "Superior parietal lobule",
-    "targetName": "Posterior insula (left)"
+    "targetName": "Posterior insula (right)"
   },
   "RFOA": {
     "lateralStart": [

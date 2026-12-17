@@ -1,10 +1,8 @@
 // Brain figure registry.
 //
-// iEEGmap ships two figures. Each one has its own image, its own quadrant config, its own
-// anatomical library (CSV) and its own superior-inferior config (JSON). All library
-// coordinates are in the *native pixel* space of that figure's image.
+// The 3D and New figures share one coordinate space and one editable library.
 
-import type { FigureId } from "../types";
+import type { FigureId, LibraryId } from "../types";
 import { REF_W } from "./constants";
 
 export interface FigureConfig {
@@ -28,6 +26,15 @@ export interface FigureConfig {
   siRegionsFile: string;
 }
 
+const v2Template = {
+  imageFile: "brain-template-v2.png",
+  width: 3147,
+  height: 1903,
+  regionsFile: "brain-regions-v2.json",
+  libraryFile: "anatomy-library-v2.csv",
+  siRegionsFile: "superior-inferior-regions-v2.json",
+};
+
 export const FIGURES: Record<FigureId, FigureConfig> = {
   legacy: {
     id: "legacy",
@@ -42,27 +49,34 @@ export const FIGURES: Record<FigureId, FigureConfig> = {
     siRegionsFile: "superior-inferior-regions.json",
   },
   v2: {
+    ...v2Template,
     id: "v2",
     label: "New figure",
     shortLabel: "New",
     description: "The newer, more detailed sulcal template.",
-    imageFile: "brain-template-v2.png",
-    width: 3147,
-    height: 1903,
-    regionsFile: "brain-regions-v2.json",
-    libraryFile: "anatomy-library-v2.csv",
-    siRegionsFile: "superior-inferior-regions-v2.json",
+  },
+  "3d": {
+    ...v2Template,
+    id: "3d",
+    label: "3D figure",
+    shortLabel: "3D",
+    description: "A reference template with schematic electrode positions.",
   },
 };
 
+export function libraryFor(figure: FigureId): LibraryId {
+  return figure === "3d" ? "v2" : figure;
+}
+
 /** Order figures are listed in pickers. */
-export const FIGURE_ORDER: FigureId[] = ["v2", "legacy"];
+export const LIBRARY_ORDER: LibraryId[] = ["v2", "legacy"];
+export const FIGURE_ORDER: FigureId[] = ["3d", ...LIBRARY_ORDER];
 
 /** Figure used when nothing else says otherwise (fresh browser, no saved preference). */
-export const DEFAULT_FIGURE: FigureId = "v2";
+export const DEFAULT_FIGURE: FigureId = "3d";
 
 export function isFigureId(v: unknown): v is FigureId {
-  return v === "legacy" || v === "v2";
+  return v === "legacy" || v === "v2" || v === "3d";
 }
 
 /** Height of the canvas coordinate space for a figure (its width is always REF_W). */

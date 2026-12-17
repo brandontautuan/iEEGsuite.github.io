@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useStore } from "../store/useStore";
@@ -21,8 +21,6 @@ const cellInputStyle: React.CSSProperties = {
   background: "var(--surface)",
 };
 
-export const ROW_GRID_COLUMNS = "14px 62px 1fr 1fr 18px 18px 22px";
-
 export default function ElectrodeRow({
   electrode,
   checked,
@@ -42,10 +40,17 @@ export default function ElectrodeRow({
   const renameElectrode = useStore((s) => s.renameElectrode);
   const updateElectrode = useStore((s) => s.updateElectrode);
   const removeElectrode = useStore((s) => s.removeElectrode);
+  const is3D = useStore((s) => s.figure === "3d");
+  const countId = useId();
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(electrode.name);
   const [nameError, setNameError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNameDraft(electrode.name);
+    setNameError(null);
+  }, [electrode.name]);
 
   const isActive = electrode.id === selectedId || electrode.id === hoveredId;
   const isGrid = electrode.type === "grid";
@@ -74,20 +79,18 @@ export default function ElectrodeRow({
   return (
     <div ref={setNodeRef} style={style}>
       <div
+        className="electrode-columns"
         onMouseEnter={() => setHovered(electrode.id)}
         onMouseLeave={() => setHovered(null)}
         onClick={toggleSelect}
         style={{
-          display: "grid",
-          gridTemplateColumns: ROW_GRID_COLUMNS,
-          gap: 6,
           alignItems: "center",
           padding: "6px 8px",
-          borderLeft: `${isActive ? 5 : 2}px solid ${electrode.color}`,
+          borderLeft: `3px solid ${electrode.color}`,
           borderBottom: "1px solid var(--line)",
           background: isActive ? "var(--accent-soft)" : "transparent",
           cursor: "pointer",
-          transition: "border-left-width 0.1s ease, background 0.1s ease",
+          transition: "background 0.1s ease",
         }}
       >
         <span {...attributes} {...listeners} style={{ cursor: "grab", display: "flex", touchAction: "none" }}>
@@ -96,6 +99,7 @@ export default function ElectrodeRow({
 
         <input
           className="mono"
+          aria-label="Electrode name"
           value={nameDraft}
           // Grid/strip names are commonly mixed case (LGridA), so only trajectory
           // electrodes get the uppercase nomenclature treatment.
@@ -108,6 +112,8 @@ export default function ElectrodeRow({
 
         <input
           value={electrode.entryName}
+          title={electrode.entryName}
+          aria-label={`Entry for ${electrode.name}`}
           onChange={(e) => updateElectrode(electrode.id, { entryName: e.target.value })}
           onClick={(e) => e.stopPropagation()}
           placeholder="Entry"
@@ -116,6 +122,8 @@ export default function ElectrodeRow({
 
         <input
           value={electrode.targetName}
+          title={electrode.targetName}
+          aria-label={`Target for ${electrode.name}`}
           onChange={(e) => updateElectrode(electrode.id, { targetName: e.target.value })}
           onClick={(e) => e.stopPropagation()}
           placeholder="Target"
@@ -131,43 +139,21 @@ export default function ElectrodeRow({
           style={{ width: 14, height: 14, cursor: "pointer", justifySelf: "center" }}
         />
 
-        {isGrid ? (
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              updateElectrode(electrode.id, { contactNumbers: !electrode.contactNumbers } as Partial<Electrode>);
-            }}
-            title={electrode.contactNumbers ? "Contact numbers visible -- click to hide" : "Contact numbers hidden -- click to show"}
-            style={{
-              padding: "2px 4px",
-              fontSize: 13,
-              fontWeight: 700,
-              color: electrode.contactNumbers ? "var(--accent)" : "var(--faint)",
-              opacity: electrode.contactNumbers ? 1 : 0.5,
-            }}
-          >
-            #
-          </button>
-        ) : (
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              updateElectrode(electrode.id, { showTarget: !(electrode.showTarget !== false) });
-            }}
-            title={electrode.showTarget !== false ? "Target marker (X) visible on canvas -- click to hide" : "Target marker (X) hidden on canvas -- click to show"}
-            style={{
-              padding: "2px 4px",
-              fontSize: 13,
-              fontWeight: 700,
-              color: electrode.showTarget !== false ? "var(--accent)" : "var(--faint)",
-              opacity: electrode.showTarget !== false ? 1 : 0.5,
-            }}
-          >
-            &#10005;
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn btn-ghost electrode-delete"
+          aria-label={`Delete ${electrode.name}`}
+          title={`Delete electrode ${electrode.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (window.confirm(`Delete electrode ${electrode.name}?`)) removeElectrode(electrode.id);
+          }}
+        >
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7" />
+          </svg>
+        </button>
 
         <button
           className="btn btn-ghost btn-sm"
@@ -175,12 +161,23 @@ export default function ElectrodeRow({
             e.stopPropagation();
             setMoreOpen((v) => !v);
           }}
-          title="Notes, color, delete"
-          style={{ padding: "2px 4px", fontSize: 13, color: electrode.notes ? "var(--accent)" : "var(--muted)" }}
+          aria-label={`Options for ${electrode.name}`}
+          aria-expanded={moreOpen}
+          title="Visibility, notes and color"
+          style={{ padding: 0, height: 26, fontSize: 18, color: electrode.notes ? "var(--accent)" : "var(--muted)" }}
         >
           &#8942;
         </button>
       </div>
+
+      {!moreOpen && !isGrid && electrode.showTarget === false && (
+        <div className="entry-only">
+          <span>Entry only</span>
+          <button className="btn btn-ghost btn-sm" onClick={() => updateElectrode(electrode.id, { showTarget: true })}>
+            Show target
+          </button>
+        </div>
+      )}
 
       {nameError && (
         <div style={{ color: "var(--danger)", fontSize: 11.5, padding: "2px 12px 4px" }}>{nameError}</div>
@@ -198,6 +195,17 @@ export default function ElectrodeRow({
           }}
           onClick={(e) => e.stopPropagation()}
         >
+          <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 13, cursor: "pointer" }}>
+            {electrode.type === "grid" ? <>
+              <input type="checkbox" checked={!!electrode.contactNumbers}
+                onChange={e => updateElectrode(electrode.id, { contactNumbers: e.target.checked })} />
+              Show contact numbers
+            </> : <>
+              <input type="checkbox" checked={electrode.showTarget !== false}
+                onChange={e => updateElectrode(electrode.id, { showTarget: e.target.checked })} />
+              {is3D ? "Show target and wire" : "Show target marker"}
+            </>}
+          </label>
           {electrode.type === "grid" && (
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
               <div className="field" style={{ width: 72 }}>
@@ -243,9 +251,36 @@ export default function ElectrodeRow({
               </div>
             </div>
           )}
+          {is3D && !isGrid && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "5px 12px", alignItems: "center" }}>
+              <div className="field" style={{ flex: "1 1 155px", minWidth: 0 }}>
+                <label htmlFor={countId}>Schematic contacts</label>
+                <input
+                  id={countId}
+                  aria-describedby={countId + "-hint"}
+                  type="number"
+                  min={1}
+                  step={1}
+                  placeholder="Unknown"
+                  value={electrode.contactCount ?? ""}
+                  onChange={(e) => {
+                    const input = e.currentTarget;
+                    if (!input.validity.valid) return;
+                    const contactCount = input.value === "" ? undefined : input.valueAsNumber;
+                    if (contactCount !== undefined && !Number.isSafeInteger(contactCount)) return;
+                    updateElectrode(electrode.id, { contactCount });
+                  }}
+                />
+              </div>
+              <small id={countId + "-hint"} style={{ color: "var(--muted)", flex: "1 1 178px", fontSize: 12, lineHeight: 1.4 }}>
+                With <strong>Show wires</strong> on, contacts are evenly spaced for illustration.
+              </small>
+            </div>
+          )}
           <div className="field">
             <label>Notes</label>
             <textarea
+              style={{ resize: "vertical" }}
               value={electrode.notes}
               onChange={(e) => updateElectrode(electrode.id, { notes: e.target.value })}
               rows={2}
@@ -262,14 +297,6 @@ export default function ElectrodeRow({
                 style={{ height: 32, padding: 3, cursor: "pointer" }}
               />
             </div>
-            <button
-              className="btn btn-sm btn-danger"
-              onClick={() => {
-                if (window.confirm(`Delete electrode ${electrode.name}?`)) removeElectrode(electrode.id);
-              }}
-            >
-              Delete Electrode
-            </button>
           </div>
         </div>
       )}

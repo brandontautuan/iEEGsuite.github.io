@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
-import BrainCanvas from "../components/BrainCanvas";
+import BrainCanvas, { type BrainView } from "../components/BrainCanvas";
 import ElectrodePanel from "../components/ElectrodePanel";
 import { exportWorkspacePng } from "../lib/export/png";
 import { exportWorkspacePdf } from "../lib/export/pdf";
@@ -14,9 +14,8 @@ import type { FigureId } from "../types";
 
 export default function Planner() {
   const electrodes = useStore((s) => s.electrodes);
-  const sketches = useStore((s) => s.sketches);
-  const texts = useStore((s) => s.texts);
   const patientLabel = useStore((s) => s.patientLabel);
+  const autosaveFailed = useStore((s) => s.autosaveFailed);
   const planNotes = useStore((s) => s.planNotes);
   const setPatientLabel = useStore((s) => s.setPatientLabel);
   const setPlanNotes = useStore((s) => s.setPlanNotes);
@@ -48,10 +47,12 @@ export default function Planner() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
 
       if (e.key === "Escape") {
+        if (brainRef.current?.leaveFocus()) return;
         setSelected(null);
         setSelectedSketchId(null);
         setSelectedTextId(null);
@@ -61,11 +62,13 @@ export default function Planner() {
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         if (e.key.toLowerCase() === "z") {
           e.preventDefault();
+          brainRef.current?.finishDrag();
           if (e.shiftKey) redo(); else undo();
           return;
         }
         if (e.key.toLowerCase() === "y") {
           e.preventDefault();
+          brainRef.current?.finishDrag();
           redo();
           return;
         }
@@ -73,6 +76,7 @@ export default function Planner() {
       if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedId || selectedSketchId || selectedTextId) {
           e.preventDefault();
+          brainRef.current?.finishDrag();
           if (selectedId) useStore.getState().removeElectrode(selectedId);
           else if (selectedSketchId) useStore.getState().removeSketch(selectedSketchId);
           else if (selectedTextId) useStore.getState().removeText(selectedTextId);
@@ -86,7 +90,7 @@ export default function Planner() {
       if (delta && (selectedId || selectedSketchId || selectedTextId)) {
         e.preventDefault();
         const pixels = e.shiftKey ? 10 : 2;
-        nudgeSelection((delta[0] * pixels) / REF_W, (delta[1] * pixels) / REF_H);
+        nudgeSelection((delta[0] * pixels) / REF_W, (delta[1] * pixels) / REF_H, brainRef.current);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -104,9 +108,15 @@ export default function Planner() {
     undo,
   ]);
 
-  const canvasWrapRef = useRef<HTMLDivElement>(null);
+  const brainRef = useRef<BrainView>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [showWires, setShowWires] = useState(false);
+  const [opacity, setOpacity] = useState(45);
+  const [surfaceReady, setSurfaceReady] = useState(false);
+  const [exportCurrent, setExportCurrent] = useState(false);
+  const waitingFor3D = figure === "3d" && !surfaceReady;
+  const exportDisabled = busy !== null || waitingFor3D;
   const [panelWidth, setPanelWidth] = useState(340);
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
@@ -130,29 +140,36 @@ export default function Planner() {
   const baseFilename = () => (patientLabel.trim() ? patientLabel.trim().replace(/\s+/g, "_") : "ieegmap_export");
 
   const runExport = async (kind: "png" | "pdf" | "pptx") => {
-    if (!canvasWrapRef.current) return;
+    const brain = brainRef.current;
+    if (!brain || exportDisabled) return;
+    const current = figure === "3d" && exportCurrent;
+    const filename = baseFilename() + (current ? "_current" : "");
     setBusy(kind);
     try {
       if (kind === "png") {
-        await exportWorkspacePng(canvasWrapRef.current, baseFilename());
+        exportWorkspacePng((await brain.capture(current, 3)).image, filename);
       } else if (kind === "pdf") {
+        const [overview, currentView] = await Promise.all([
+          brain.capture(false, 2),
+          current ? brain.capture(true, 2) : undefined,
+        ]);
         await exportWorkspacePdf({
-          node: canvasWrapRef.current,
+          overview: overview.image,
+          currentView,
           electrodes,
           patientLabel,
           planNotes,
-          filename: baseFilename(),
+          filename,
         });
       } else {
         await exportWorkspacePptx({
           figure,
-          electrodes,
-          sketches,
-          texts,
+          ...brain.snapshot(),
+          currentView: current ? await brain.capture(true, 3) : undefined,
           patientLabel,
           planNotes,
           showNames,
-          filename: baseFilename(),
+          filename,
         });
       }
     } catch (err) {
@@ -170,118 +187,101 @@ export default function Planner() {
 
   return (
     <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "10px 20px",
-            borderBottom: "1px solid var(--line)",
-            background: "var(--surface)",
-            flexWrap: "wrap",
-          }}
-        >
-          <input
-            value={patientLabel}
-            onChange={(e) => setPatientLabel(e.target.value)}
-            placeholder="Patient / case label (not stored in cloud)"
-            style={{
-              border: "1px solid var(--line-strong)",
-              borderRadius: 8,
-              padding: "7px 10px",
-              fontSize: 13,
-              width: 240,
-            }}
-          />
-          <button className="btn btn-sm" onClick={() => setNotesOpen((v) => !v)}>
-            Plan Notes
-          </button>
-          <ToggleButton active={showNames} onClick={toggleShowNames}>
-            Show Names
-          </ToggleButton>
-          <FigureToggle />
-          <ToggleButton active={drawMode} onClick={() => setDrawMode(!drawMode)}>
-            ✏️ Draw Area
-          </ToggleButton>
-          {drawMode && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--surface-2)", padding: "5px 10px", borderRadius: 8 }}>
+      <div className="planner-workspace">
+        <div className="planner-toolbar">
+          <div className="planner-row planner-top">
+            <div className="planner-group case-tools">
               <input
-                type="color"
-                value={sketchDraftColor}
-                onChange={(e) => setSketchDraft({ color: e.target.value })}
-                style={{ width: 28, height: 24, padding: 1, cursor: "pointer" }}
-                title="Sketch color"
+                value={patientLabel}
+                onChange={(e) => setPatientLabel(e.target.value)}
+                placeholder="Patient / case label"
+                aria-label="Patient / case label"
+                title="Patient / case label (not stored in cloud)"
               />
-              <input
-                type="range"
-                min={0.1}
-                max={0.8}
-                step={0.05}
-                value={sketchDraftOpacity}
-                onChange={(e) => setSketchDraft({ opacity: Number(e.target.value) })}
-                title="Sketch opacity"
-                style={{ width: 80 }}
-              />
-              <span style={{ fontSize: 11, color: "var(--muted)" }}>Trace freehand on canvas</span>
+              <button className="btn btn-sm" onClick={() => setNotesOpen(v => !v)} aria-expanded={notesOpen}>
+                Plan Notes
+              </button>
             </div>
-          )}
-          <ToggleButton active={textMode} onClick={() => setTextMode(!textMode)}>
-            T Add Text
-          </ToggleButton>
-          {textMode && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--surface-2)", padding: "5px 10px", borderRadius: 8 }}>
-              <input
-                value={textDraft.content}
-                onChange={(e) => setTextDraft({ content: e.target.value })}
-                placeholder="Label text"
-                style={{
-                  border: "1px solid var(--line-strong)",
-                  borderRadius: 6,
-                  padding: "4px 8px",
-                  fontSize: 12.5,
-                  width: 150,
-                }}
-              />
-              <input
-                type="color"
-                value={textDraft.color}
-                onChange={(e) => setTextDraft({ color: e.target.value })}
-                style={{ width: 28, height: 24, padding: 1, cursor: "pointer" }}
-                title="Text color"
-              />
-              <input
-                type="range"
-                min={12}
-                max={72}
-                step={1}
-                value={textDraft.fontSize}
-                onChange={(e) => setTextDraft({ fontSize: Number(e.target.value) })}
-                title="Text size"
-                style={{ width: 70 }}
-              />
-              <span style={{ fontSize: 11, color: "var(--muted)" }}>Click the canvas to place</span>
+            <div className="planner-group view-tools">
+              <FigureToggle />
+              <ToggleButton active={showNames} onClick={toggleShowNames}>Show Names</ToggleButton>
+              {figure === "3d" && (
+                <button className={`btn btn-sm${showWires ? " btn-primary" : ""}`} aria-pressed={showWires} disabled={waitingFor3D}
+                  title="Show stereo-EEG leads and include front, side and top views in PowerPoint"
+                  onClick={() => setShowWires(v => !v)}>
+                  Show wires
+                </button>
+              )}
             </div>
-          )}
-          <div style={{ display: "flex", gap: 5 }} title="Undo / redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z)">
-            <button className="btn btn-sm" disabled={undoCount === 0} onClick={undo}>↶ Undo</button>
-            <button className="btn btn-sm" disabled={redoCount === 0} onClick={redo}>↷ Redo</button>
           </div>
-          <div style={{ flex: 1 }} />
-          <button className="btn btn-sm" onClick={handleSaveIeegmap}>
-            Save .ieegmap
-          </button>
-          <button className="btn btn-sm" disabled={busy !== null} onClick={() => runExport("png")}>
-            {busy === "png" ? "Exporting…" : "Export PNG"}
-          </button>
-          <button className="btn btn-sm" disabled={busy !== null} onClick={() => runExport("pdf")}>
-            {busy === "pdf" ? "Exporting…" : "Export PDF"}
-          </button>
-          <button className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => runExport("pptx")}>
-            {busy === "pptx" ? "Exporting…" : "Export PPTX"}
-          </button>
+          <div className="planner-row planner-edit">
+            <div className="planner-group edit-tools">
+              <ToggleButton active={drawMode} onClick={() => setDrawMode(!drawMode)}>✏️ Draw Area</ToggleButton>
+              <ToggleButton active={textMode} onClick={() => setTextMode(!textMode)}>T Add Text</ToggleButton>
+              <div className="planner-group history-tools" title="Undo / redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z)">
+                <button className="btn btn-sm" disabled={undoCount === 0} onClick={undo}>↶ Undo</button>
+                <button className="btn btn-sm" disabled={redoCount === 0} onClick={redo}>↷ Redo</button>
+              </div>
+            </div>
+            {drawMode && (
+              <div className="planner-group draft-tools">
+                <input type="color" value={sketchDraftColor} title="Sketch color"
+                  onChange={e => setSketchDraft({ color: e.target.value })} />
+                <input type="range" min={0.1} max={0.8} step={0.05} value={sketchDraftOpacity}
+                  onChange={e => setSketchDraft({ opacity: Number(e.target.value) })} title="Sketch opacity" />
+                <span>Trace freehand on canvas</span>
+              </div>
+            )}
+            {textMode && (
+              <div className="planner-group draft-tools">
+                <input type="text" value={textDraft.content} placeholder="Label text"
+                  onChange={e => setTextDraft({ content: e.target.value })} />
+                <input type="color" value={textDraft.color} title="Text color"
+                  onChange={e => setTextDraft({ color: e.target.value })} />
+                <input type="range" min={12} max={72} step={1} value={textDraft.fontSize}
+                  onChange={e => setTextDraft({ fontSize: Number(e.target.value) })} title="Text size" />
+                <span>Click the canvas to place</span>
+              </div>
+            )}
+            {figure === "3d" && showWires && (
+              <label className="brain-opacity">
+                Brain opacity
+                <input type="range" min="10" max="100" step="5" value={opacity} aria-label="Brain opacity"
+                  onChange={e => setOpacity(Number(e.target.value))} />
+                <span>{opacity}%</span>
+              </label>
+            )}
+          </div>
+          <div className="planner-row planner-output">
+            <button className="btn btn-sm" onClick={handleSaveIeegmap}>Save .ieegmap</button>
+            <div className="planner-group export-tools">
+              {figure === "3d" && (
+                <div className="export-angles" role="group" aria-label="Export angle">
+                  <button className="btn btn-sm" aria-pressed={!exportCurrent} disabled={exportDisabled}
+                    title="Use the standard angles regardless of rotation and zoom"
+                    onClick={() => setExportCurrent(false)}>Standard</button>
+                  <button className="btn btn-sm" aria-pressed={exportCurrent} disabled={exportDisabled}
+                    title="Capture the visible angle and zoom. PDF and PowerPoint open on this view, followed by standard views."
+                    onClick={() => setExportCurrent(true)}>Current angle</button>
+                </div>
+              )}
+              <div className="planner-group export-formats">
+                {(["png", "pdf", "pptx"] as const).map(kind => (
+                  <button key={kind} className={`btn btn-sm${kind === "pptx" ? " btn-primary" : ""}`}
+                    disabled={exportDisabled} onClick={() => runExport(kind)}>
+                    {busy === kind ? "Exporting…" : `Export ${kind.toUpperCase()}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
 
+        {autosaveFailed && (
+          <div role="alert" style={{ padding: "8px 20px", color: "var(--danger)", background: "var(--danger-soft)" }}>
+            Autosave failed. Use Save .ieegmap to keep your changes before leaving this page.
+          </div>
+        )}
         {notesOpen && (
           <div style={{ padding: "10px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)" }}>
             <textarea
@@ -303,8 +303,9 @@ export default function Planner() {
         )}
 
         <div className="scroll" style={{ flex: 1, padding: 20, minHeight: 0 }}>
-          <div ref={canvasWrapRef} style={{ background: "#fff", display: "inline-block", width: "100%" }}>
-            <BrainCanvas />
+          <div style={{ background: "#fff", margin: "0 auto", width: "100%", maxWidth: 980 }}>
+            <BrainCanvas ref={brainRef} opacity={showWires ? opacity / 100 : null}
+              exportCurrent={exportCurrent} onReadyChange={setSurfaceReady} />
           </div>
         </div>
       </div>
@@ -369,6 +370,7 @@ function ToggleButton({ active, onClick, children }: { active: boolean; onClick:
     <button
       className="btn btn-sm"
       onClick={onClick}
+      aria-pressed={active}
       style={{
         background: active ? "var(--accent)" : "var(--surface)",
         borderColor: active ? "var(--accent)" : "var(--line-strong)",

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { hasStoredSession, clearSession, getStoredSessionFigure, startNewPlan, savePlanToDb } from "../db/db";
-import type { AppConfig, FigureId, IeegPlanFile } from "../types";
+import type { AppConfig, FigureId } from "../types";
+import { parsePlanFile } from "../lib/export/ieegmap";
 import { FIGURES, loadFigurePref } from "../lib/figures";
 import FigureSegmented from "../components/FigureSegmented";
 import Mark from "../components/Mark";
@@ -62,8 +63,7 @@ function MapSection() {
     if (!file) return;
     setErr(null);
     try {
-      const parsed = JSON.parse(await file.text()) as IeegPlanFile;
-      if (!Array.isArray(parsed.electrodes)) throw new Error("File does not look like an iEEGmap (.ieegmap) project.");
+      const parsed = parsePlanFile(await file.text());
       await savePlanToDb(parsed);
       go();
     } catch (x) {
@@ -74,7 +74,7 @@ function MapSection() {
   };
 
   return (
-    <Section title="iEEGmap" blurb="Interactive 2D intracranial EEG planning.">
+    <Section title="iEEGmap" blurb="Interactive 3D and 2D electrode planning.">
       {found && (
         <SessionCard
           onDiscard={onDiscard}
@@ -90,7 +90,7 @@ function MapSection() {
       <button className="btn" onClick={onRestore} disabled={!found}>Restore Last Session</button>
       <button className="btn" onClick={() => fileRef.current?.click()}>Import .ieegmap</button>
       <input ref={fileRef} type="file" accept=".ieegmap,.seegmap,.seegplan,application/json" style={{ display: "none" }} onChange={onFile} />
-      {err && <div style={{ color: "var(--danger)", fontSize: 12.5 }}>{err}</div>}
+      {err && <div role="alert" style={{ color: "var(--danger)", fontSize: 12.5 }}>{err}</div>}
       <div style={{ color: "var(--faint)", fontSize: 11.5 }}>
         Restoring or importing a plan uses the figure it was made on. You can switch figures later from the planner.
       </div>
@@ -130,7 +130,7 @@ function ReviewSection() {
   };
 
   return (
-    <Section title="iEEGreview" blurb="Review results per contact on the patient's T1, with shapes and colors for each finding.">
+    <Section title="iEEGreview" blurb="Explore named contacts on a T1 MRI in 3D and export the views to PowerPoint.">
       {found && <SessionCard onDiscard={onDiscard} onRestore={open} text="Restore it or discard to start clean." />}
       <button className="btn btn-primary" onClick={onNew} style={{ padding: "12px 16px" }}>New Review</button>
       <button className="btn" onClick={open} disabled={!found}>Restore Last Session</button>

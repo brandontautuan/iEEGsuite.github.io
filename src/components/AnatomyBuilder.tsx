@@ -1,14 +1,14 @@
 import { useMemo, useState } from "react";
 import Papa from "papaparse";
 import { useStore } from "../store/useStore";
-import type { AnatomyRecord, FigureId, Point } from "../types";
+import type { AnatomyRecord, LibraryId, Point } from "../types";
 import { FIGURES, figureImageUrl, figureUnit } from "../lib/figures";
 
 type Draft = Omit<AnatomyRecord, "id" | "fileOrder" | "figure">;
 type PickMode = "target" | "entry";
 
 // Coordinates here are in the native pixel space of the figure being edited.
-function makeEmptyDraft(figure: FigureId): Draft {
+function makeEmptyDraft(figure: LibraryId): Draft {
   const { width, height } = FIGURES[figure];
   return {
     electrodeName: "",
@@ -25,10 +25,10 @@ function makeEmptyDraft(figure: FigureId): Draft {
 
 // The legacy library keeps its original storage key so any queue already in progress survives.
 const QUEUE_KEY = "ieegmap-anatomy-builder-changes";
-const queueKey = (figure: FigureId) => (figure === "legacy" ? QUEUE_KEY : `${QUEUE_KEY}-${figure}`);
+const queueKey = (figure: LibraryId) => (figure === "legacy" ? QUEUE_KEY : `${QUEUE_KEY}-${figure}`);
 
 /** Edits one figure's library. Remount (key={figure}) when the figure changes. */
-export default function AnatomyBuilder({ figure }: { figure: FigureId }) {
+export default function AnatomyBuilder({ figure }: { figure: LibraryId }) {
   const cfg = FIGURES[figure];
   const REF_W = cfg.width;
   const REF_H = cfg.height;

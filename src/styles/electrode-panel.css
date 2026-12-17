@@ -1,0 +1,42 @@
+.electrode-panel {
+  container: electrode-panel / inline-size;
+  --panel-gutter: 16px;
+}
+
+.electrode-columns {
+  display: grid;
+  grid-template-columns: 12px 58px minmax(0, 1fr) minmax(0, 1fr) 18px 24px 20px;
+  gap: 5px;
+}
+
+/* Keep the annotation actions visible as the sidebar shrinks. */
+.annotation-title, .annotation-controls, .annotation-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.annotation-title input, .annotation-controls label, .annotation-controls input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.annotation-title .btn, .electrode-bulk .btn {
+  padding-inline: 6px;
+  white-space: nowrap;
+}
+
+.annotation-controls {
+  margin-top: 6px;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@container electrode-panel (max-width: 319px) {
+  .electrode-panel > * { --panel-gutter: 8px; }
+  .electrode-columns {
+    grid-template-columns: 12px 48px minmax(0, 1fr) minmax(0, 1fr) 16px 22px 18px;
+    gap: 3px;
+  }
+}

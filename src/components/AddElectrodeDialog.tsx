@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
 import type { Electrode } from "../types";
 import {
@@ -26,13 +26,31 @@ const ARRAY_PRESETS: ReadonlyArray<{ label: string; rows: number; cols: number; 
 
 export default function AddElectrodeDialog({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("library");
+  const modal = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = modal.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
 
   return (
-    <div
+    <dialog
+      ref={modal}
+      aria-label="Add Electrode"
+      aria-modal="true"
+      onCancel={onClose}
       style={{
         position: "fixed",
         inset: 0,
-        background: "rgba(24,36,48,0.35)",
+        border: 0,
+        margin: 0,
+        width: "100%",
+        height: "100%",
+        maxWidth: "none",
+        maxHeight: "none",
+        color: "inherit",
+        boxSizing: "border-box",
+        background: "rgba(24,36,48,0.25)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -84,7 +102,7 @@ export default function AddElectrodeDialog({ onClose }: { onClose: () => void })
           {tab === "anatomy" && <ByAnatomyTab onDone={onClose} />}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -213,7 +231,7 @@ function GridStripTab({ onDone }: { onDone: () => void }) {
 
   const submit = () => {
     if (!valid) return;
-    const created = addGrid({ name: trimmed, rows, cols });
+    const created = addGrid({ name: trimmed, rows, cols }, side);
     setSelected(created.id);
     onDone();
   };
@@ -221,7 +239,7 @@ function GridStripTab({ onDone }: { onDone: () => void }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <p style={{ margin: 0, fontSize: 13, color: "var(--muted)", lineHeight: 1.5 }}>
-        Place a subdural grid or strip. The array is added near the top-left of the canvas and
+        Place a subdural grid or strip. The array is added on the selected side and
         selected, so you can drag it into position right away. Drag a corner handle to resize it,
         the handle above the top edge to rotate it, and hold Shift while dragging to keep the
         aspect ratio (resize) or snap to 15&#176; (rotate).
@@ -450,17 +468,17 @@ function LibraryTab({ onDone }: { onDone: () => void }) {
     return [...lmRows, ...siRows];
   }, [anatomy, siRegions]);
 
-  const isAlreadyPlaced = (row: LibraryRow) => {
+  const isAlreadyPlaced = (row: LibraryRow, plan = electrodes) => {
     const code = row.electrodeName.trim().toUpperCase();
     // Rows with an electrode code are "added" only if an electrode with that exact
     // name is currently in the plan. Matching on target name alone is wrong: left and
     // right library entries share target names (e.g. "Amygdala"), so placing one
     // hemisphere would wrongly mark its contralateral twin as added.
-    if (code) return electrodes.some((e) => e.name.trim().toUpperCase() === code);
+    if (code) return plan.some((e) => e.name.trim().toUpperCase() === code);
     // Code-less rows: fall back to target + entry together (still a weak match, but
     // far less likely to collide across hemispheres than target alone).
     if (!row.targetName) return false;
-    return electrodes.some(
+    return plan.some(
       (e) => e.targetName === row.targetName && (e.entryName || "") === (row.preferredEntry || "")
     );
   };
@@ -522,14 +540,11 @@ function LibraryTab({ onDone }: { onDone: () => void }) {
   };
 
   const placeOne = (row: LibraryRow) => {
+    // Another row in the same batch may already have placed this electrode.
+    if (isAlreadyPlaced(row, useStore.getState().electrodes)) return;
     const code = row.electrodeName.trim().toUpperCase();
-    const notTaken = code && !isNameTaken(code, useStore.getState().electrodes);
-    if (row.kind === "si") {
-      if (notTaken) addByName(code, "superior-inferior");
-      return;
-    }
-    if (notTaken) {
-      addByName(code);
+    if (code) {
+      addByName(code, row.kind === "si" ? "superior-inferior" : "lateral-medial");
       return;
     }
     const record = anatomyById.get(row.id.slice(3));
@@ -541,23 +556,28 @@ function LibraryTab({ onDone }: { onDone: () => void }) {
     onDone();
   };
 
+  // Selections survive searches. Only the header checkbox acts on visible rows.
+  const selected = sorted.filter((r) => selectedIds.has(r.id) && !isAlreadyPlaced(r));
   const addSelected = () => {
-    filtered.filter((r) => selectedIds.has(r.id)).forEach(placeOne);
+    const { beginHistoryBatch, endHistoryBatch } = useStore.getState();
+    beginHistoryBatch();
+    try {
+      selected.forEach(placeOne);
+    } finally {
+      endHistoryBatch();
+    }
     onDone();
   };
 
-  const selectedCount = selectedIds.size;
-  const allVisibleSelected = filtered.length > 0 && filtered.every((r) => selectedIds.has(r.id));
+  const selectedCount = selected.length;
+  const selectable = filtered.filter((r) => !isAlreadyPlaced(r));
+  const allVisibleSelected = selectable.length > 0 && selectable.every((r) => selectedIds.has(r.id));
 
   const toggleSelectAllVisible = () => {
     setSelectedIds((prev) => {
-      if (allVisibleSelected) {
-        const next = new Set(prev);
-        filtered.forEach((r) => next.delete(r.id));
-        return next;
-      }
       const next = new Set(prev);
-      filtered.forEach((r) => next.add(r.id));
+      if (allVisibleSelected) selectable.forEach((r) => next.delete(r.id));
+      else selectable.forEach((r) => next.add(r.id));
       return next;
     });
   };
@@ -597,9 +617,10 @@ function LibraryTab({ onDone }: { onDone: () => void }) {
         <input
           type="checkbox"
           checked={allVisibleSelected}
+          disabled={selectable.length === 0}
           onChange={toggleSelectAllVisible}
           title="Select all visible"
-          style={{ cursor: "pointer" }}
+          style={{ cursor: selectable.length ? "pointer" : "default" }}
         />
         <SortHeader label="Electrode" active={sortKey === "electrodeName"} dir={sortDir} onClick={() => toggleSort("electrodeName")} />
         <SortHeader label="Entry" active={sortKey === "preferredEntry"} dir={sortDir} onClick={() => toggleSort("preferredEntry")} />
@@ -616,11 +637,11 @@ function LibraryTab({ onDone }: { onDone: () => void }) {
         )}
         {filtered.map((r) => {
           const added = isAlreadyPlaced(r);
-          const checked = selectedIds.has(r.id);
+          const checked = !added && selectedIds.has(r.id);
           return (
             <div
               key={r.id}
-              onClick={() => toggleRow(r.id)}
+              onClick={added ? undefined : () => toggleRow(r.id)}
               style={{
                 display: "grid",
                 gridTemplateColumns: gridColumns,
@@ -630,11 +651,11 @@ function LibraryTab({ onDone }: { onDone: () => void }) {
                 borderBottom: "1px solid var(--line)",
                 background: checked ? "var(--accent-soft)" : "transparent",
                 opacity: added ? 0.6 : 1,
-                cursor: "pointer",
+                cursor: added ? "default" : "pointer",
                 fontSize: 12.5,
               }}
             >
-              <input type="checkbox" checked={checked} onChange={() => toggleRow(r.id)} onClick={(e) => e.stopPropagation()} />
+              <input type="checkbox" disabled={added} checked={checked} onChange={() => toggleRow(r.id)} onClick={(e) => e.stopPropagation()} />
               <div className="mono" style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{r.electrodeName || "—"}</span>
                 {r.kind === "si" && (
@@ -711,7 +732,7 @@ function ManualTab({ onDone }: { onDone: () => void }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <p style={{ margin: 0, fontSize: 13, color: "var(--muted)", lineHeight: 1.5 }}>
         Build a name from its parts, then place both markers manually by dragging them on the canvas.
-        The electrode is added at a default position near the top-left of the canvas -- it's
+        The electrode is added at a default position on the selected side. It's
         already selected (highlighted) in the list so it's easy to find. Entry/Target labels start
         blank; type them directly in the spreadsheet cells.
       </p>

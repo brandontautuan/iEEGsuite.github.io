@@ -1,8 +1,12 @@
 import PptxGenJS from "pptxgenjs";
-import { cropHalf, fetchImageAsDataUrl, getImageSize, rasterizeSketches } from "./capture";
+import { addWireSlides } from "./wireSlides";
+import { wireCaption, type WireExport } from "../depthWires";
+import { depthMarks, referenceOpacity, type ProjectedElectrode } from "../useCortex";
+import { depthLabels } from "../depthLabels";
+import { cropHalf, fetchImageAsDataUrl, getImageSize, rasterizeSketches, type CapturedView } from "./capture";
 import { REF_W } from "../constants";
 import { FIGURES, canvasHeight } from "../figures";
-import { stripHash } from "../color";
+import { darkenHex, stripHash } from "../color";
 import { centroid } from "../geometry";
 import { contactRadiusPx, gridContacts, gridCorners, gridSizePx, localToPixels } from "../grid";
 import type { Electrode, FigureId, FreehandSketch, GridElectrode, Point, TextAnnotation } from "../../types";
@@ -10,7 +14,11 @@ import type { Electrode, FigureId, FreehandSketch, GridElectrode, Point, TextAnn
 interface PptxOptions {
   /** Which brain figure the plan is drawn on -- picks the background image and canvas aspect. */
   figure: FigureId;
-  electrodes: Electrode[];
+  /** Standard 3D cameras and guides, without the editable annotations. */
+  background?: string;
+  currentView?: CapturedView;
+  wireExport?: WireExport;
+  electrodes: ProjectedElectrode[];
   sketches: FreehandSketch[];
   texts: TextAnnotation[];
   patientLabel: string;
@@ -55,21 +63,11 @@ function fitRectToHeight(aspect: number, box: SlideRect): SlideRect {
   return { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h };
 }
 
-function sideOfElectrode(e: Electrode): "L" | "R" {
-  const n = e.name.trim().toUpperCase();
-  if (n.startsWith("L")) return "L";
-  if (n.startsWith("R")) return "R";
-  const nx =
-    e.type === "lateral-medial"
-      ? (e.entry.x + e.target.x) / 2
-      : e.type === "grid"
-        ? e.center.x
-        : (e.lateralStart.x + e.lateralEnd.x) / 2;
-  return nx < 0.5 ? "L" : "R";
-}
-
 export async function exportWorkspacePptx({
   figure,
+  background,
+  currentView,
+  wireExport,
   electrodes,
   sketches,
   texts,
@@ -86,7 +84,7 @@ export async function exportWorkspacePptx({
   const base = (import.meta as unknown as { env: { BASE_URL: string } }).env.BASE_URL;
   // Canvas space (REF_W x REF_H) is what marker/label sizes and grid geometry are measured in.
   const REF_H = canvasHeight(figure);
-  const bgFull = await fetchImageAsDataUrl(`${base}${FIGURES[figure].imageFile}`);
+  const bgFull = background ?? await fetchImageAsDataUrl(`${base}${FIGURES[figure].imageFile}`);
   const bgLeft = await cropHalf(bgFull, "left");
   const bgRight = await cropHalf(bgFull, "right");
   const fullSize = await getImageSize(bgFull);
@@ -99,11 +97,39 @@ export async function exportWorkspacePptx({
   const titleColor = "2F6F6B";
   const mutedColor = "647480";
 
-  function addTitleSlide(title: string) {
+  // Measure in points at the same font as the deck. Leave a little space for
+  // differences between PowerPoint's text metrics and the browser's.
+  const metrics = document.createElement("canvas").getContext("2d")!;
+  function wrap(text: string, widthInches: number, size: number) {
+    metrics.font = `${size}px Arial`;
+    const fits = (s: string) => metrics.measureText(s).width <= widthInches * 72 * 0.94;
+    return text.split(/\r\n?|\n/).flatMap(paragraph => {
+      const lines = [""];
+      const append = (word: string) => {
+        const i = lines.length - 1;
+        if (lines[i] && !fits(lines[i] + word)) lines.push(word);
+        else lines[i] += word;
+      };
+      for (const word of paragraph.match(/\S+\s*|\s+/gu) ?? []) {
+        if (fits(word)) append(word);
+        else for (const ch of word) append(ch);
+      }
+      return lines.map(line => line.trimEnd());
+    });
+  }
+
+  function rowHeight(e: Electrode, widths: number[], size: number) {
+    const cells = [e.name, e.entryName || "--", e.targetName || "--"];
+    const lines = Math.max(...cells.map((s, i) => wrap(s, widths[i+1] - 0.07, size).length));
+    return 0.07 + lines * size * 1.25 / 72;
+  }
+
+  function addTitleSlide(title: string, viewLabel?: string) {
     const slide = pptx.addSlide();
     slide.addText(title, { x: 0.5, y: 0.3, fontSize: 22, bold: true, color: titleColor, fontFace: "Arial" });
-    if (patientLabel || institution) {
-      slide.addText([patientLabel, institution].filter(Boolean).join("   ·   "), {
+    const caption = [patientLabel, institution, viewLabel, wireExport && wireCaption(wireExport.view.paths)].filter(Boolean);
+    if (caption.length) {
+      slide.addText(caption.join("   ·   "), {
         x: 0.5,
         y: 0.85,
         fontSize: 11,
@@ -114,25 +140,26 @@ export async function exportWorkspacePptx({
     return slide;
   }
 
-  function addDot(slide: PptxGenJS.Slide, pt: { x: number; y: number }, colorHex: string) {
+  const referenceFade = Math.round(100 * (1 - referenceOpacity));
+  function addDot(slide: PptxGenJS.Slide, pt: { x: number; y: number }, colorHex: string, reference = false) {
     slide.addShape("ellipse", {
       x: pt.x - DOT_R,
       y: pt.y - DOT_R,
       w: DOT_R * 2,
       h: DOT_R * 2,
-      fill: { color: stripHash(colorHex) },
+      fill: { color: stripHash(colorHex), transparency: reference ? referenceFade : 0 },
       line: { type: "none" },
     });
   }
 
-  function addTargetX(slide: PptxGenJS.Slide, pt: { x: number; y: number }, colorHex: string) {
+  function addTargetX(slide: PptxGenJS.Slide, pt: { x: number; y: number }, colorHex: string, reference: boolean) {
     slide.addShape("mathMultiply", {
       x: pt.x - X_R,
       y: pt.y - X_R,
       w: X_R * 2,
       h: X_R * 2,
-      fill: { color: stripHash(colorHex) },
-      line: { type: "none" },
+      fill: { color: stripHash(colorHex), transparency: reference ? referenceFade : 0 },
+      line: figure === "3d" ? { color: "FFFFFF", width: 0.5 } : { type: "none" },
     });
   }
 
@@ -170,16 +197,25 @@ export async function exportWorkspacePptx({
     slide: PptxGenJS.Slide,
     grid: GridElectrode,
     toSlide: (p: Point) => { x: number; y: number },
-    pxScale: number
+    pxScale: number,
+    half?: "L" | "R"
   ) {
     const px = (p: { x: number; y: number }) => toSlide({ x: p.x / REF_W, y: p.y / REF_H });
-    const corners = gridCorners(grid, REF_H).map(px);
+    const seam = REF_W / 2;
+    const inside = (p: Point) => !half || (p.x < seam ? "L" : "R") === half;
+    const corners = gridCorners(grid, REF_H);
     for (let i = 0; i < corners.length; i++) {
-      addSegment(slide, corners[i], corners[(i + 1) % corners.length], grid.color, 1.5);
+      const a = corners[i], b = corners[(i + 1) % corners.length];
+      if (!inside(a) && !inside(b)) continue;
+      // Clip each rotated edge at the crop seam without folding contacts onto it.
+      const cut = () => ({ x: seam, y: a.y + (b.y - a.y) * (seam - a.x) / (b.x - a.x) });
+      addSegment(slide, px(inside(a) ? a : cut()), px(inside(b) ? b : cut()), grid.color, 1.5);
     }
-    const rIn = contactRadiusPx(grid) * pxScale;
+    const radius = contactRadiusPx(grid);
+    const rIn = radius * pxScale;
     gridContacts(grid, REF_H).forEach((c) => {
-      const p = px({ x: c.x, y: c.y });
+      if (!inside(c)) return;
+      const p = px(c);
       slide.addShape("ellipse", {
         x: p.x - rIn,
         y: p.y - rIn,
@@ -188,11 +224,18 @@ export async function exportWorkspacePptx({
         fill: { color: "FFFFFF" },
         line: { color: stripHash(grid.color), width: 1 },
       });
+      if (grid.contactNumbers && radius >= 7) {
+        slide.addText(String(c.number), {
+          x: p.x - rIn, y: p.y - rIn, w: rIn * 2, h: rIn * 2,
+          fontSize: rIn * 72 * 1.05, color: stripHash(grid.color), fontFace: "Arial", bold: true,
+          align: "center", valign: "middle", fit: "shrink", wrap: false, margin: 0,
+        });
+      }
     });
     if (showNames) {
       const { h } = gridSizePx(grid);
-      const label = px(localToPixels(grid, 0, -h / 2 - 18, REF_H));
-      addNameLabel(slide, label, grid.name, grid.color, false);
+      const label = localToPixels(grid, 0, -h / 2 - 18, REF_H);
+      if (inside(label)) addNameLabel(slide, px(label), grid.name, grid.color, false);
     }
   }
 
@@ -224,7 +267,7 @@ export async function exportWorkspacePptx({
     });
   }
 
-  function addTrajectoryLine(slide: PptxGenJS.Slide, a: { x: number; y: number }, b: { x: number; y: number }, colorHex: string) {
+  function addTrajectoryLine(slide: PptxGenJS.Slide, a: { x: number; y: number }, b: { x: number; y: number }, colorHex: string, opacity: number) {
     const x = Math.min(a.x, b.x);
     const y = Math.min(a.y, b.y);
     const w = Math.max(Math.abs(b.x - a.x), 0.005);
@@ -235,7 +278,7 @@ export async function exportWorkspacePptx({
       y,
       w,
       h,
-      line: { color: stripHash(colorHex), width: 1.5, dashType: "dash" },
+      line: { color: stripHash(colorHex), width: 1.5, dashType: "dash", transparency: Math.round(100 * (1 - opacity)) },
       flipV: !topLeftToBottomRight,
     });
   }
@@ -262,6 +305,8 @@ export async function exportWorkspacePptx({
       bold: true,
       color: stripHash(colorHex),
       fontFace: "Courier New",
+      wrap: false,
+      fit: "shrink",
       margin: 0,
     });
   }
@@ -284,34 +329,49 @@ export async function exportWorkspacePptx({
 
   function drawElectrodes(
     slide: PptxGenJS.Slide,
-    list: Electrode[],
+    list: ProjectedElectrode[],
     toSlide: (p: Point) => { x: number; y: number },
-    pxScale: number
+    pxScale: number,
+    half?: "L" | "R"
   ) {
+    // Match each marker to the corresponding crop, even after a rename or
+    // when a user has dragged the two endpoints onto different hemispheres.
+    const includes = (p: Point) => !half || (p.x < 0.5 ? "L" : "R") === half;
+    const font = 9;
+    const labels = showNames && figure === "3d"
+      ? depthLabels(list, font / (72 * pxScale), (X_R + LABEL_GAP) / pxScale) : undefined;
     list.forEach((e) => {
-      // Mirror the canvas: the per-electrode "showTarget" toggle hides the X marker
-      // (and its name label). Undefined/legacy values are treated as visible.
-      const targetVisible = e.showTarget !== false;
       if (e.type === "grid") {
-        addGridArray(slide, e, toSlide, pxScale);
-      } else if (e.type === "lateral-medial") {
-        const entry = toSlide(e.entry);
-        const target = toSlide(e.target);
-        addDot(slide, entry, e.color);
-        if (targetVisible) addTargetX(slide, target, e.color);
-        if (showNames) {
-          addNameLabel(slide, entry, e.name, e.color, true, DOT_R);
-          if (targetVisible) addNameLabel(slide, target, e.name, e.color, true, X_R);
-        }
-      } else {
-        const ls = toSlide(e.lateralStart);
-        const le = toSlide(e.lateralEnd);
-        addTrajectoryLine(slide, ls, le, e.color);
-        addDot(slide, ls, e.color);
-        if (targetVisible) addTargetX(slide, le, e.color);
-        if (showNames) {
-          addNameLabel(slide, ls, e.name, e.color, false, DOT_R);
-        }
+        addGridArray(slide, e, toSlide, pxScale, half);
+        return;
+      }
+      const { entries, targets, lines } = depthMarks(e, figure === "3d", !!wireExport);
+      const nameAt = (point: Point, below: boolean, radius: number) => {
+        const position = labels?.get(point);
+        if (!position) return addNameLabel(slide, toSlide(point), e.name, e.color, below, radius);
+        const color = darkenHex(e.color, 0.23);
+        const { x, y } = toSlide(position.center);
+        if (position.leader) addSegment(slide, toSlide(point), toSlide(position.leader), color, 0.55);
+        const w = (e.name.length * 0.61 + 0.34) * font / 72, h = font * 1.24 / 72;
+        slide.addText(e.name, {
+          x: x - w / 2, y: y - h / 2, w, h, align: "center", valign: "middle", margin: 0,
+          fontFace: "Courier New", fontSize: font, bold: true, color: stripHash(color), wrap: false,
+        });
+      };
+      for (const { entry, target, opacity } of lines) {
+        if (includes(entry) && includes(target)) addTrajectoryLine(slide, toSlide(entry), toSlide(target), e.color, opacity);
+      }
+      for (const { point, reference, label, below } of entries) {
+        if (!includes(point)) continue;
+        const pt = toSlide(point);
+        addDot(slide, pt, e.color, reference);
+        if (showNames && label) nameAt(point, below, DOT_R);
+      }
+      for (const { point, reference, label, below } of targets) {
+        if (!includes(point)) continue;
+        const pt = toSlide(point);
+        addTargetX(slide, pt, e.color, reference);
+        if (showNames && label) nameAt(point, below, X_R);
       }
     });
   }
@@ -328,7 +388,7 @@ export async function exportWorkspacePptx({
     bgDataUrl: string,
     sketchOverlay: string | null,
     aspect: number,
-    list: Electrode[],
+    half: "L" | "R",
     sketchList: FreehandSketch[],
     textList: TextAnnotation[],
     localMap: (p: Point) => Point
@@ -346,7 +406,7 @@ export async function exportWorkspacePptx({
     // Vertical scale is isotropic for both the full image and the cropped halves.
     const pxScale = rect.h / REF_H;
     drawSketchLabels(slide, sketchList, toSlide);
-    drawElectrodes(slide, list, toSlide, pxScale);
+    drawElectrodes(slide, electrodes, toSlide, pxScale, half);
     drawTexts(slide, textList, toSlide, pxScale);
     return slide;
   }
@@ -356,9 +416,20 @@ export async function exportWorkspacePptx({
     return half === "L" ? c.x < 0.5 : c.x >= 0.5;
   }
 
-  // Slide 1: both hemispheres + compact electrode summary on the left.
+  // Put the requested camera first so opening the file shows the live view.
+  if (currentView) {
+    const slide = addTitleSlide("Current view", currentView.label);
+    const { width, height } = await getImageSize(currentView.image);
+    slide.addImage({ data: currentView.image, ...fitRect(width / height) });
+  }
+
+  // Standard overview with a compact electrode summary on the left.
   const overviewSlide = addTitleSlide("Both Hemispheres");
-  const overviewBox: SlideRect = { x: 4.65, y: DIAGRAM_TOP, w: SLIDE_W - 4.65 - 0.5, h: SLIDE_H - DIAGRAM_TOP - 0.35 };
+  const narrow = [0.34, 0.68, 1.35, 1.48];
+  const compact = electrodes.length <= 16 &&
+    electrodes.reduce((height, e) => height + rowHeight(e, narrow, 7.5), 0.23) <= 5.85;
+  const diagramX = compact ? 4.65 : 0.5;
+  const overviewBox: SlideRect = { x: diagramX, y: DIAGRAM_TOP, w: SLIDE_W - diagramX - 0.5, h: SLIDE_H - DIAGRAM_TOP - 0.35 };
   const overviewRect = fitRectToHeight(fullSize.width / fullSize.height, overviewBox);
   overviewSlide.addImage({
     data: bgFull,
@@ -403,66 +474,87 @@ export async function exportWorkspacePptx({
       ];
     }),
   ];
-  overviewSlide.addTable(summaryRows, {
-    x: 0.45,
-    y: 1.3,
-    w: 3.85,
-    fontSize: 7.5,
-    fontFace: "Arial",
+  const tableStyle: PptxGenJS.TableProps = {
+    x: 0.45, y: 1.3, w: 3.85, fontSize: 7.5, fontFace: "Arial",
     border: { type: "solid", color: "D5DDE1", pt: 0.6 },
-    margin: 0.035,
-    colW: [0.34, 0.68, 1.35, 1.48],
-    autoPage: false,
-  });
+    margin: 0.035, colW: narrow, autoPage: false,
+  };
+  if (compact) overviewSlide.addTable(summaryRows, tableStyle);
 
-  // Slide 2: left hemisphere only
+  // Left hemisphere only
   addDiagramSlide(
     "Left Hemisphere",
     bgLeft,
     sketchOverlayLeft,
     fullSize.width / 2 / fullSize.height,
-    electrodes.filter((e) => sideOfElectrode(e) === "L"),
+    "L",
     sketches.filter((sk) => sketchInHalf(sk, "L")),
     texts.filter((t) => t.position.x < 0.5),
     (p) => ({ x: Math.min(1, Math.max(0, p.x * 2)), y: p.y })
   );
 
-  // Slide 3: right hemisphere only
+  // Right hemisphere only
   addDiagramSlide(
     "Right Hemisphere",
     bgRight,
     sketchOverlayRight,
     fullSize.width / 2 / fullSize.height,
-    electrodes.filter((e) => sideOfElectrode(e) === "R"),
+    "R",
     sketches.filter((sk) => sketchInHalf(sk, "R")),
     texts.filter((t) => t.position.x >= 0.5),
     (p) => ({ x: Math.min(1, Math.max(0, (p.x - 0.5) * 2)), y: p.y })
   );
 
-  // Slide 5: notes
-  const notesSlide = addTitleSlide("Notes");
-  const withNotes = sorted.filter((e) => e.notes.trim());
+  if (wireExport) addWireSlides(pptx, wireExport, patientLabel, showNames);
+
+  // Page by wrapped height, including the header. A detailed description
+  // can occupy several lines even when the plan has relatively few rows.
+  if (!compact) {
+    const wide = [0.6, 1.7, 5, 5];
+    for (let i = 0; i < sorted.length;) {
+      const heights = [0.265];
+      let used = heights[0];
+      let end = i;
+      while (end < sorted.length && end < i + 20) {
+        const h = Math.max(0.265, rowHeight(sorted[end], wide, 10.5));
+        if (end > i && used + h > 5.85) break;
+        heights.push(h);
+        used += h;
+        end++;
+      }
+      const rows = summaryRows.slice(i + 1, end + 1);
+      const slide = addTitleSlide(`Electrodes ${i + 1}–${i + rows.length} of ${sorted.length}`);
+      slide.addTable([summaryRows[0], ...rows], {
+        ...tableStyle, w: 12.3, colW: wide, fontSize: 10.5, rowH: heights, valign: "middle",
+      });
+      i = end;
+    }
+  }
+
+  const withNotes = sorted.filter((e) => e.notes?.trim());
   const sketchLines = sketches.length
     ? ["", "Sketched areas:", ...sketches.map((sk) => `${sk.label}`)]
     : [];
   const bodyLines = [
     "Plan notes:",
     planNotes || "(none)",
-    "",
-    ...(withNotes.length ? ["Per-electrode notes:"] : []),
+    ...(wireExport?.view.skipped.length
+      ? ["", `No schematic path for ${wireExport.view.skipped.join(", ")}. Check the entry and target positions.`]
+      : []),
+    ...(withNotes.length ? ["", "Per-electrode notes:"] : []),
     ...withNotes.map((e) => `${e.name}: ${e.notes}`),
     ...sketchLines,
   ];
-  notesSlide.addText(bodyLines.join("\n"), {
-    x: 0.5,
-    y: 1.3,
-    w: 12.3,
-    h: 5.6,
-    fontSize: 12,
-    fontFace: "Arial",
-    valign: "top",
-    color: "182430",
-  });
+  const lines = wrap(bodyLines.join("\n"), 12.1, 12);
+  const perPage = 24;
+  const pages = Math.ceil(lines.length / perPage);
+  for (let i = 0; i < pages; i++) {
+    const slide = addTitleSlide(i === 0 ? "Notes" : `Notes ${i + 1} of ${pages}`);
+    slide.addText(lines.slice(i * perPage, (i + 1) * perPage).join("\n"), {
+      x: 0.5, y: 1.3, w: 12.3, h: 5.6, fontSize: 12,
+      fontFace: "Arial", valign: "top", color: "182430",
+    });
+  }
 
   await pptx.writeFile({ fileName: filename.endsWith(".pptx") ? filename : `${filename}.pptx` });
 }

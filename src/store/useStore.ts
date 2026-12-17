@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { v4 as uuid } from "uuid";
 import Papa from "papaparse";
-import { db } from "../db/db";
+import { db, savePlanSession, startNewPlan } from "../db/db";
 import type {
   AnatomyRecord,
   BrainRegionsConfig,
@@ -10,6 +10,7 @@ import type {
   FreehandSketch,
   GridElectrode,
   LateralMedialElectrode,
+  LibraryId,
   Point,
   SIRegionsConfig,
   IeegPlanFile,
@@ -25,7 +26,7 @@ import {
 import { gridPositionInQuadrant, pixelToNormalized } from "../lib/coords";
 import { clampTranslation } from "../lib/geometry";
 import { defaultGridSize } from "../lib/grid";
-import { FIGURES, FIGURE_ORDER, isFigureId, loadFigurePref, saveFigurePref } from "../lib/figures";
+import { FIGURES, LIBRARY_ORDER, isFigureId, libraryFor, loadFigurePref, saveFigurePref } from "../lib/figures";
 
 const PALETTE = [
   "#2F6F6B", "#C0392B", "#8E5AC8", "#D68910", "#2E6DA4",
@@ -47,7 +48,7 @@ interface FigureLibrary {
   anatomy: AnatomyRecord[];
 }
 
-function emptyLibraries(): Record<FigureId, FigureLibrary> {
+function emptyLibraries(): Record<LibraryId, FigureLibrary> {
   return {
     legacy: { regions: null, siRegions: null, anatomy: [] },
     v2: { regions: null, siRegions: null, anatomy: [] },
@@ -59,15 +60,15 @@ function emptyLibraries(): Record<FigureId, FigureLibrary> {
  * library, so placement code and the Add Electrode dialog never need to know about figures.
  * Whenever `libraries` or `figure` changes, spread this into `set()` to keep them in sync.
  */
-function withActive(libraries: Record<FigureId, FigureLibrary>, figure: FigureId) {
-  const lib = libraries[figure];
+function withActive(libraries: Record<LibraryId, FigureLibrary>, figure: FigureId) {
+  const lib = libraries[libraryFor(figure)];
   return { libraries, regions: lib.regions, siRegions: lib.siRegions, anatomy: lib.anatomy };
 }
 
 function patchLibrary(
   set: (partial: Partial<StoreState>) => void,
   get: () => StoreState,
-  figure: FigureId,
+  figure: LibraryId,
   patch: Partial<FigureLibrary>
 ) {
   const s = get();
@@ -76,6 +77,22 @@ function patchLibrary(
 }
 
 type AnatomyDraft = Omit<AnatomyRecord, "id" | "fileOrder" | "figure">;
+
+// Old seeds copied the left descriptions onto three right-side rows.
+// Only repair an exact match to the unedited row, including its original
+// coordinates and order. Never change the electrodes in a stored plan.
+function repairCachedSide(row: AnatomyRecord, seed: AnatomyDraft[]): AnatomyRecord {
+  if (!["RTMM", "RTPM", "RTPI"].includes(row.electrodeName)) return row;
+  const current = seed[row.fileOrder];
+  if (!current || current.electrodeName !== row.electrodeName || current.targetName === row.targetName) return row;
+  const previous = {
+    ...current,
+    preferredEntry: current.preferredEntry.replace(/^R /, "L "),
+    targetName: current.targetName.replace("(Right)", "(Left)"),
+  };
+  if (Object.entries(previous).some(([key, value]) => row[key as keyof AnatomyDraft] !== value)) return row;
+  return { ...row, preferredEntry: current.preferredEntry, targetName: current.targetName };
+}
 
 function parseAnatomyCsv(text: string): { records: AnatomyDraft[]; fileOrderByName: Map<string, number> } {
   const parsed = Papa.parse<Record<string, string>>(text, { header: true, skipEmptyLines: true });
@@ -111,7 +128,7 @@ async function fetchShipped(file: string): Promise<Response> {
  * over the shipped CSV (so in-app edits persist); otherwise the CSV seeds it on first run.
  * A figure whose files can't be loaded degrades to an empty library instead of breaking the app.
  */
-async function loadFigureLibrary(figure: FigureId, stored: AnatomyRecord[]): Promise<FigureLibrary> {
+async function loadFigureLibrary(figure: LibraryId, stored: AnatomyRecord[]): Promise<FigureLibrary> {
   const cfg = FIGURES[figure];
   let regions: BrainRegionsConfig;
   let siRegions: SIRegionsConfig;
@@ -134,15 +151,14 @@ async function loadFigureLibrary(figure: FigureId, stored: AnatomyRecord[]): Pro
     // never crash on `undefined.trim()`. Also backfill fileOrder for records saved before
     // it existed (or unmatched against the current CSV) using their existing array
     // position, so the Library list has a stable order either way.
-    const needsBackfill = stored.some(
-      (a) => a.electrodeName === undefined || a.electrodeName === null || a.fileOrder === undefined
-    );
     const normalized = stored.map((a, idx) => {
       const electrodeName = a.electrodeName ?? "";
       const fileOrder = a.fileOrder ?? fileOrderByName.get(electrodeName.trim().toUpperCase()) ?? idx;
-      return { ...a, electrodeName, fileOrder };
+      const row = a.electrodeName === electrodeName && a.fileOrder === fileOrder ? a : { ...a, electrodeName, fileOrder };
+      return repairCachedSide(row, seed);
     });
-    if (needsBackfill) await db.anatomy.bulkPut(normalized);
+    const changed = normalized.filter((row, idx) => row !== stored[idx]);
+    if (changed.length) await db.anatomy.bulkPut(changed);
     return { regions, siRegions, anatomy: normalized };
   }
 
@@ -184,8 +200,8 @@ interface StoreState {
   figure: FigureId;
   /** Switch the figure. Positions are kept as-is (they're normalized 0..1 on the image). */
   setFigure: (id: FigureId) => void;
-  /** Config + library for every figure. */
-  libraries: Record<FigureId, FigureLibrary>;
+  /** Each library is loaded once, even when shared by multiple figures. */
+  libraries: Record<LibraryId, FigureLibrary>;
 
   // config -- these three always mirror the ACTIVE figure's entry in `libraries`
   regions: BrainRegionsConfig | null;
@@ -202,6 +218,8 @@ interface StoreState {
   hoveredId: string | null;
   searchQuery: string;
   hydrated: boolean;
+  autosaveFailed: boolean;
+  planRevision: number;
 
   // undo / redo
   undoStack: PlanSnapshot[];
@@ -210,7 +228,7 @@ interface StoreState {
   endHistoryBatch: () => void;
   undo: () => void;
   redo: () => void;
-  nudgeSelection: (dx: number, dy: number) => void;
+  nudgeSelection: (dx: number, dy: number, view?: { nudge(p: Point, dx: number, dy: number): Point } | null) => void;
 
   // canvas ui state
   showNames: boolean;
@@ -237,7 +255,7 @@ interface StoreState {
   // actions: electrodes
   addLateralMedial: (partial?: Partial<LateralMedialElectrode>) => LateralMedialElectrode;
   addSuperiorInferior: (partial?: Partial<SuperiorInferiorElectrode>) => SuperiorInferiorElectrode;
-  addGrid: (partial?: Partial<GridElectrode>) => GridElectrode;
+  addGrid: (partial?: Partial<GridElectrode>, side?: "L" | "R") => GridElectrode;
   addByName: (name: string, mode?: Electrode["type"]) => { ok: boolean; message: string };
   mirrorElectrode: (id: string) => { ok: boolean; message: string };
   addByAnatomy: (record: AnatomyRecord) => void;
@@ -278,36 +296,49 @@ interface StoreState {
   setPlanNotes: (v: string) => void;
 }
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let historyBatch: HistoryBatch | null = null;
 
 function pushHistory(set: any, get: () => StoreState, before: PlanSnapshot) {
   const current = cloneSnapshot(get());
-  if (snapshotsEqual(before, current)) return;
+  if (snapshotsEqual(before, current)) return false;
   set((s: StoreState) => ({ undoStack: [...s.undoStack, before].slice(-100), redoStack: [] }));
+  return true;
 }
 
+let latestAutosave = 0;
 function scheduleAutosave(get: () => StoreState) {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    const s = get();
-    await db.transaction("rw", db.electrodes, db.session, db.sketches, db.texts, async () => {
-      await db.electrodes.clear();
-      await db.electrodes.bulkAdd(s.electrodes);
-      await db.sketches.clear();
-      await db.sketches.bulkAdd(s.sketches);
-      await db.texts.clear();
-      await db.texts.bulkAdd(s.texts);
-      await db.session.put({
-        key: "current",
-        patientLabel: s.patientLabel,
-        planNotes: s.planNotes,
-        figure: s.figure,
-        updatedAt: nowISO(),
-      });
-    });
-  }, 350);
+  // Save completed changes immediately. A drag or bulk edit writes once at the end.
+  if (historyBatch) return;
+  const plan = get();
+  const sequence = ++latestAutosave;
+  const report = (autosaveFailed: boolean) => {
+    // A rejected transaction can report before an older commit finishes.
+    // Only the newest full snapshot can change the warning for this plan.
+    if (sequence === latestAutosave && get().planRevision === plan.planRevision && get().autosaveFailed !== autosaveFailed) {
+      useStore.setState({ autosaveFailed });
+    }
+  };
+  void savePlanSession(plan, true).then(() => report(false), () => report(true));
 }
+
+function inLayerOrder<T extends { id: string; createdAt: string }>(rows: T[], ids?: string[]) {
+  // Older sessions lack explicit order. Use creation time as the best available ordering.
+  if (!ids) return rows.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+  const index = new Map(ids.map((id, i) => [id, i]));
+  return rows.sort((a, b) => (index.get(a.id) ?? ids.length) - (index.get(b.id) ?? ids.length));
+}
+
+const freshTools = {
+  autosaveFailed: false,
+  selectedId: null,
+  selectedTextId: null,
+  selectedSketchId: null,
+  hoveredId: null,
+  searchQuery: "",
+  drawMode: false,
+  textMode: false,
+  textDraft: { content: "", color: "#182430", fontSize: 26, bold: true },
+};
 
 export const useStore = create<StoreState>((set, get) => ({
   figure: loadFigurePref(),
@@ -320,17 +351,15 @@ export const useStore = create<StoreState>((set, get) => ({
   texts: [],
   patientLabel: "",
   planNotes: "",
-  selectedId: null,
-  hoveredId: null,
-  searchQuery: "",
+  ...freshTools,
   hydrated: false,
+  planRevision: 0,
 
   undoStack: [],
   redoStack: [],
 
   showNames: true,
   toggleShowNames: () => set((s) => ({ showNames: !s.showNames })),
-  drawMode: false,
   setDrawMode: (v) =>
     set({
       drawMode: v,
@@ -347,7 +376,6 @@ export const useStore = create<StoreState>((set, get) => ({
       sketchDraftColor: patch.color ?? s.sketchDraftColor,
       sketchDraftOpacity: patch.opacity ?? s.sketchDraftOpacity,
     })),
-  selectedSketchId: null,
   setSelectedSketchId: (id) =>
     set({
       selectedSketchId: id,
@@ -355,7 +383,6 @@ export const useStore = create<StoreState>((set, get) => ({
       selectedTextId: id ? null : get().selectedTextId,
     }),
 
-  textMode: false,
   setTextMode: (v) =>
     set({
       textMode: v,
@@ -363,9 +390,7 @@ export const useStore = create<StoreState>((set, get) => ({
       selectedId: v ? null : get().selectedId,
       selectedSketchId: v ? null : get().selectedSketchId,
     }),
-  textDraft: { content: "", color: "#182430", fontSize: 26, bold: true },
   setTextDraft: (patch) => set((s) => ({ textDraft: { ...s.textDraft, ...patch } })),
-  selectedTextId: null,
   setSelectedTextId: (id) =>
     set({
       selectedTextId: id,
@@ -381,58 +406,44 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!historyBatch) return;
     const before = historyBatch.before;
     historyBatch = null;
-    pushHistory(set, get, before);
+    if (pushHistory(set, get, before)) scheduleAutosave(get);
   },
 
-  nudgeSelection: (dx, dy) => {
+  nudgeSelection: (dx, dy, view) => {
     const s = get();
+    const move = (point: Point) => {
+      if (view) return view.nudge(point, dx, dy);
+      return {
+        x: Math.min(1, Math.max(0, point.x + dx)),
+        y: Math.min(1, Math.max(0, point.y + dy)),
+      };
+    };
     if (s.selectedId) {
       const electrode = s.electrodes.find((e) => e.id === s.selectedId);
       if (!electrode) return;
       if (electrode.type === "lateral-medial") {
-        s.updateElectrode(electrode.id, {
-          entry: { x: Math.min(1, Math.max(0, electrode.entry.x + dx)), y: Math.min(1, Math.max(0, electrode.entry.y + dy)) },
-          target: { x: Math.min(1, Math.max(0, electrode.target.x + dx)), y: Math.min(1, Math.max(0, electrode.target.y + dy)) },
-        });
+        const entry = move(electrode.entry), target = move(electrode.target);
+        if (entry !== electrode.entry || target !== electrode.target) s.updateElectrode(electrode.id, { entry, target });
       } else if (electrode.type === "grid") {
-        s.updateElectrode(electrode.id, {
-          center: {
-            x: Math.min(1, Math.max(0, electrode.center.x + dx)),
-            y: Math.min(1, Math.max(0, electrode.center.y + dy)),
-          },
-        } as Partial<Electrode>);
+        s.updateElectrode(electrode.id, { center: move(electrode.center) });
       } else {
-        const move = (p: Point): Point => ({
-          x: Math.min(1, Math.max(0, p.x + dx)),
-          y: Math.min(1, Math.max(0, p.y + dy)),
-        });
-        s.updateElectrode(electrode.id, {
-          lateralStart: move(electrode.lateralStart),
-          lateralEnd: move(electrode.lateralEnd),
-        });
+        const lateralStart = move(electrode.lateralStart), lateralEnd = move(electrode.lateralEnd);
+        if (lateralStart !== electrode.lateralStart || lateralEnd !== electrode.lateralEnd) {
+          s.updateElectrode(electrode.id, { lateralStart, lateralEnd });
+        }
       }
       return;
     }
     if (s.selectedSketchId) {
       const sketch = s.sketches.find((sk) => sk.id === s.selectedSketchId);
       if (!sketch) return;
-      s.updateSketch(sketch.id, {
-        points: sketch.points.map((p) => ({
-          x: Math.min(1, Math.max(0, p.x + dx)),
-          y: Math.min(1, Math.max(0, p.y + dy)),
-        })),
-      });
+      s.updateSketch(sketch.id, { points: sketch.points.map(move) });
       return;
     }
     if (s.selectedTextId) {
       const text = s.texts.find((t) => t.id === s.selectedTextId);
       if (!text) return;
-      s.updateText(text.id, {
-        position: {
-          x: Math.min(1, Math.max(0, text.position.x + dx)),
-          y: Math.min(1, Math.max(0, text.position.y + dy)),
-        },
-      });
+      s.updateText(text.id, { position: move(text.position) });
     }
   },
 
@@ -448,6 +459,7 @@ export const useStore = create<StoreState>((set, get) => ({
       undoStack: s.undoStack.slice(0, -1),
       redoStack: [...s.redoStack, current].slice(-100),
       selectedId: s.selectedId && before.electrodes.some((e) => e.id === s.selectedId) ? s.selectedId : null,
+      hoveredId: s.hoveredId && before.electrodes.some((e) => e.id === s.hoveredId) ? s.hoveredId : null,
       selectedSketchId: s.selectedSketchId && before.sketches.some((sk) => sk.id === s.selectedSketchId) ? s.selectedSketchId : null,
       selectedTextId: s.selectedTextId && (before.texts ?? []).some((t) => t.id === s.selectedTextId) ? s.selectedTextId : null,
     });
@@ -466,6 +478,7 @@ export const useStore = create<StoreState>((set, get) => ({
       redoStack: s.redoStack.slice(0, -1),
       undoStack: [...s.undoStack, current].slice(-100),
       selectedId: s.selectedId && next.electrodes.some((e) => e.id === s.selectedId) ? s.selectedId : null,
+      hoveredId: s.hoveredId && next.electrodes.some((e) => e.id === s.hoveredId) ? s.hoveredId : null,
       selectedSketchId: s.selectedSketchId && next.sketches.some((sk) => sk.id === s.selectedSketchId) ? s.selectedSketchId : null,
       selectedTextId: s.selectedTextId && (next.texts ?? []).some((t) => t.id === s.selectedTextId) ? s.selectedTextId : null,
     });
@@ -485,14 +498,14 @@ export const useStore = create<StoreState>((set, get) => ({
       configsPromise = (async () => {
         // One read of the whole table; records saved before figures existed are the legacy library.
         const allStored = await db.anatomy.toArray();
-        const needsFigureStamp = allStored.some((a) => !isFigureId(a.figure));
-        const stamped: AnatomyRecord[] = allStored.map((a) =>
-          isFigureId(a.figure) ? a : { ...a, figure: "legacy" as FigureId }
-        );
-        if (needsFigureStamp) await db.anatomy.bulkPut(stamped);
+        const stamped: AnatomyRecord[] = allStored.map((a) => {
+          const figure = isFigureId(a.figure) ? libraryFor(a.figure) : "legacy";
+          return figure === a.figure ? a : { ...a, figure };
+        });
+        if (stamped.some((a, i) => a !== allStored[i])) await db.anatomy.bulkPut(stamped);
 
         const loaded = await Promise.all(
-          FIGURE_ORDER.map(async (id) => [id, await loadFigureLibrary(id, stamped.filter((a) => a.figure === id))] as const)
+          LIBRARY_ORDER.map(async (id) => [id, await loadFigureLibrary(id, stamped.filter((a) => a.figure === id))] as const)
         );
         const libraries = emptyLibraries();
         loaded.forEach(([id, lib]) => {
@@ -522,8 +535,8 @@ export const useStore = create<StoreState>((set, get) => ({
     const figure: FigureId = session ? (isFigureId(session.figure) ? session.figure : "legacy") : hasData ? "legacy" : get().figure;
     set({
       electrodes,
-      sketches,
-      texts,
+      sketches: inLayerOrder(sketches, session?.sketchIds),
+      texts: inLayerOrder(texts, session?.textIds),
       patientLabel: session?.patientLabel ?? "",
       planNotes: session?.planNotes ?? "",
       hydrated: true,
@@ -534,13 +547,15 @@ export const useStore = create<StoreState>((set, get) => ({
 
   addLateralMedial: (partial) => {
     const s = get();
+    const x = /^R/i.test(partial?.name ?? "") ? 0.75 : 0.25;
     const electrode: LateralMedialElectrode = {
       id: uuid(),
       name: partial?.name ?? "NEW1",
       type: "lateral-medial",
       color: partial?.color ?? nextColor(s.electrodes),
-      entry: partial?.entry ?? { x: 0.25, y: 0.25 },
-      target: partial?.target ?? { x: 0.25, y: 0.75 },
+      entry: partial?.entry ?? { x, y: 0.25 },
+      target: partial?.target ?? { x, y: 0.75 },
+      contactCount: partial?.contactCount,
       entryName: partial?.entryName ?? "",
       targetName: partial?.targetName ?? "",
       notes: partial?.notes ?? "",
@@ -558,13 +573,15 @@ export const useStore = create<StoreState>((set, get) => ({
 
   addSuperiorInferior: (partial) => {
     const s = get();
+    const x = /^R/i.test(partial?.name ?? "") ? 0.75 : 0.25;
     const electrode: SuperiorInferiorElectrode = {
       id: uuid(),
       name: partial?.name ?? "NEW1",
       type: "superior-inferior",
       color: partial?.color ?? nextColor(s.electrodes),
-      lateralStart: partial?.lateralStart ?? { x: 0.5, y: 0.1 },
-      lateralEnd: partial?.lateralEnd ?? { x: 0.5, y: 0.3 },
+      lateralStart: partial?.lateralStart ?? { x, y: 0.1 },
+      lateralEnd: partial?.lateralEnd ?? { x, y: 0.3 },
+      contactCount: partial?.contactCount,
       entryName: partial?.entryName ?? "",
       targetName: partial?.targetName ?? "",
       notes: partial?.notes ?? "",
@@ -580,13 +597,15 @@ export const useStore = create<StoreState>((set, get) => ({
     return electrode;
   },
 
-  addGrid: (partial) => {
+  addGrid: (partial, side = "L") => {
     const s = get();
     const rows = Math.max(1, Math.round(partial?.rows ?? 1));
     const cols = Math.max(1, Math.round(partial?.cols ?? 4));
     const size = defaultGridSize(rows, cols);
     // Stagger successive arrays so a second one isn't hidden underneath the first.
-    const placed = s.electrodes.filter((e) => e.type === "grid").length;
+    const right = side === "R";
+    const placed = s.electrodes.filter(e => e.type === "grid" && (e.center.x >= 0.5) === right).length;
+    const offset = 0.18 + (placed % 5) * 0.035;
     const electrode: GridElectrode = {
       id: uuid(),
       name: partial?.name ?? `GRID${placed + 1}`,
@@ -595,8 +614,8 @@ export const useStore = create<StoreState>((set, get) => ({
       rows,
       cols,
       center: partial?.center ?? {
-        x: Math.min(0.9, 0.18 + placed * 0.035),
-        y: Math.min(0.9, 0.2 + placed * 0.035),
+        x: right ? 1 - offset : offset,
+        y: 0.2 + ((placed % 5) + Math.floor(placed / 5) % 4) * 0.035,
       },
       width: partial?.width ?? size.width,
       height: partial?.height ?? size.height,
@@ -714,9 +733,11 @@ export const useStore = create<StoreState>((set, get) => ({
       (a) => (a.electrodeName || "").trim().toUpperCase() === mirroredName
     );
 
-    const before = cloneSnapshot(s);
+    // Both sides store depth relative to the same kind of camera. Dropping
+    // it here would resample the front surface even for a far-side pick.
+    const reflect = (point: Point): Point => ({ ...point, x: 1 - point.x });
+    // Each add action records its own undo step unless a bulk edit is active.
     let created: Electrode;
-    historyBatch = { before };
     if (source.type === "lateral-medial") {
       if (libraryMatch && s.regions) {
         created = s.addLateralMedial({
@@ -724,6 +745,8 @@ export const useStore = create<StoreState>((set, get) => ({
           color: source.color,
           entry: pixelToNormalized(libraryMatch.entryX, libraryMatch.entryY, s.regions),
           target: pixelToNormalized(libraryMatch.targetX, libraryMatch.targetY, s.regions),
+          showTarget: source.showTarget,
+          contactCount: source.contactCount,
           entryName: libraryMatch.preferredEntry,
           targetName: libraryMatch.targetName,
           notes: source.notes,
@@ -732,8 +755,10 @@ export const useStore = create<StoreState>((set, get) => ({
         created = s.addLateralMedial({
           name: mirroredName,
           color: source.color,
-          entry: { x: 1 - source.entry.x, y: source.entry.y },
-          target: { x: 1 - source.target.x, y: source.target.y },
+          entry: reflect(source.entry),
+          target: reflect(source.target),
+          showTarget: source.showTarget,
+          contactCount: source.contactCount,
           entryName: source.entryName,
           targetName: source.targetName,
           notes: source.notes,
@@ -747,7 +772,7 @@ export const useStore = create<StoreState>((set, get) => ({
         color: source.color,
         rows: source.rows,
         cols: source.cols,
-        center: { x: 1 - source.center.x, y: source.center.y },
+        center: reflect(source.center),
         width: source.width,
         height: source.height,
         rotation: -source.rotation,
@@ -757,20 +782,22 @@ export const useStore = create<StoreState>((set, get) => ({
         notes: source.notes,
       });
     } else {
-      // Superior-inferior electrodes are mirrored geometrically. The lateral
-      // superior/inferior trajectory points flip in X.
+      // Mirror the edited trajectory geometrically. Use the opposite side's
+      // description only for unchanged library labels, preserving edits.
+      const original = s.siRegions?.[name];
+      const opposite = s.siRegions?.[mirroredName];
       created = s.addSuperiorInferior({
         name: mirroredName,
         color: source.color,
-        lateralStart: { x: 1 - source.lateralStart.x, y: source.lateralStart.y },
-        lateralEnd: { x: 1 - source.lateralEnd.x, y: source.lateralEnd.y },
-        entryName: source.entryName,
-        targetName: source.targetName,
+        lateralStart: reflect(source.lateralStart),
+        lateralEnd: reflect(source.lateralEnd),
+        showTarget: source.showTarget,
+        contactCount: source.contactCount,
+        entryName: source.entryName === original?.preferredEntry ? opposite?.preferredEntry ?? source.entryName : source.entryName,
+        targetName: source.targetName === original?.targetName ? opposite?.targetName ?? source.targetName : source.targetName,
         notes: source.notes,
       });
     }
-    historyBatch = null;
-    pushHistory(set, get, before);
     set({ selectedId: created.id });
     return {
       ok: true,
@@ -832,7 +859,11 @@ export const useStore = create<StoreState>((set, get) => ({
     const remaining = s.electrodes
       .filter((e) => e.id !== id)
       .map((e, i) => ({ ...e, order: i }));
-    set({ electrodes: remaining, selectedId: s.selectedId === id ? null : s.selectedId });
+    set({
+      electrodes: remaining,
+      selectedId: s.selectedId === id ? null : s.selectedId,
+      hoveredId: s.hoveredId === id ? null : s.hoveredId,
+    });
     if (!historyBatch) pushHistory(set, get, before);
     scheduleAutosave(get);
   },
@@ -981,7 +1012,7 @@ export const useStore = create<StoreState>((set, get) => ({
 
   addAnatomyRecord: (rec, figure) => {
     const s = get();
-    const fig = figure ?? s.figure;
+    const fig = libraryFor(figure ?? s.figure);
     const lib = s.libraries[fig];
     // New manual entries go after everything already loaded from the file.
     const record: AnatomyRecord = { ...rec, id: uuid(), fileOrder: lib.anatomy.length, figure: fig };
@@ -991,7 +1022,7 @@ export const useStore = create<StoreState>((set, get) => ({
 
   updateAnatomyRecord: (id, patch, figure) => {
     const s = get();
-    const fig = figure ?? s.figure;
+    const fig = libraryFor(figure ?? s.figure);
     const updated = s.libraries[fig].anatomy.map((a) => (a.id === id ? { ...a, ...patch, id: a.id, figure: fig } : a));
     patchLibrary(set, get, fig, { anatomy: updated });
     const rec = updated.find((a) => a.id === id);
@@ -1000,13 +1031,13 @@ export const useStore = create<StoreState>((set, get) => ({
 
   removeAnatomyRecord: (id, figure) => {
     const s = get();
-    const fig = figure ?? s.figure;
+    const fig = libraryFor(figure ?? s.figure);
     patchLibrary(set, get, fig, { anatomy: s.libraries[fig].anatomy.filter((a) => a.id !== id) });
     void db.anatomy.delete(id);
   },
 
   replaceAnatomyLibrary: (records, figure) => {
-    const fig = figure ?? get().figure;
+    const fig = libraryFor(figure ?? get().figure);
     // Imported/replaced order becomes the new file order.
     const withIds: AnatomyRecord[] = records.map((r, idx) => ({ ...r, id: uuid(), fileOrder: idx, figure: fig }));
     patchLibrary(set, get, fig, { anatomy: withIds });
@@ -1018,7 +1049,7 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   restoreShippedAnatomy: async (figure) => {
-    const fig = figure ?? get().figure;
+    const fig = libraryFor(figure ?? get().figure);
     const res = await fetchShipped(FIGURES[fig].libraryFile);
     const { records } = parseAnatomyCsv(await res.text());
     get().replaceAnatomyLibrary(records, fig);
@@ -1027,15 +1058,7 @@ export const useStore = create<StoreState>((set, get) => ({
 
   newPlan: async (figure) => {
     const fig = figure && isFigureId(figure) ? figure : get().figure;
-    if (figure && isFigureId(figure)) saveFigurePref(fig);
-    await db.transaction("rw", db.electrodes, db.session, db.sketches, db.texts, async () => {
-      await db.electrodes.clear();
-      await db.sketches.clear();
-      await db.texts.clear();
-      await db.session.clear();
-      // Keep the chosen figure even if the page is reloaded before the first autosave.
-      await db.session.put({ key: "current", patientLabel: "", planNotes: "", figure: fig, updatedAt: nowISO() });
-    });
+    await startNewPlan(fig);
     historyBatch = null;
     set({
       figure: fig,
@@ -1045,9 +1068,8 @@ export const useStore = create<StoreState>((set, get) => ({
       texts: [],
       patientLabel: "",
       planNotes: "",
-      selectedId: null,
-      selectedSketchId: null,
-      selectedTextId: null,
+      ...freshTools,
+      planRevision: get().planRevision + 1,
       undoStack: [],
       redoStack: [],
     });
@@ -1065,9 +1087,8 @@ export const useStore = create<StoreState>((set, get) => ({
       texts: file.texts ?? [],
       patientLabel: file.patientLabel ?? "",
       planNotes: file.planNotes ?? "",
-      selectedId: null,
-      selectedSketchId: null,
-      selectedTextId: null,
+      ...freshTools,
+      planRevision: get().planRevision + 1,
       undoStack: [],
       redoStack: [],
     });

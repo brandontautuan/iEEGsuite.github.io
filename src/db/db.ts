@@ -8,6 +8,9 @@ export interface SessionMeta {
   planNotes: string;
   /** Figure the plan is drawn on. Missing on sessions saved before figures existed = "legacy". */
   figure?: FigureId;
+  /** Preserve SVG stacking order across IndexedDB reads, which otherwise sort by UUID. */
+  sketchIds?: string[];
+  textIds?: string[];
   updatedAt: string;
 }
 
@@ -56,12 +59,13 @@ class IeegMapDB extends Dexie {
 export const db = new IeegMapDB();
 
 export async function hasStoredSession(): Promise<boolean> {
-  const [electrodeCount, sketchCount, textCount] = await Promise.all([
+  const [electrodeCount, sketchCount, textCount, session] = await Promise.all([
     db.electrodes.count(),
     db.sketches.count(),
     db.texts.count(),
+    db.session.get("current"),
   ]);
-  return electrodeCount > 0 || sketchCount > 0 || textCount > 0;
+  return electrodeCount > 0 || sketchCount > 0 || textCount > 0 || !!(session?.patientLabel || session?.planNotes);
 }
 
 /** Figure the stored session was made on, or null when no session is stored. */
@@ -82,28 +86,36 @@ export async function clearSession(): Promise<void> {
 
 /** Starts an empty plan on the given figure (used by the welcome page before opening the planner). */
 export async function startNewPlan(figure: FigureId): Promise<void> {
+  await savePlanSession({ figure, electrodes: [], sketches: [], texts: [], patientLabel: "", planNotes: "" });
   saveFigurePref(figure);
-  await db.transaction("rw", db.electrodes, db.session, db.sketches, db.texts, async () => {
-    await db.electrodes.clear();
-    await db.sketches.clear();
-    await db.texts.clear();
-    await db.session.clear();
-    await db.session.put({ key: "current", patientLabel: "", planNotes: "", figure, updatedAt: new Date().toISOString() });
-  });
 }
 
 /** Stores an imported .ieegmap project as the current session (the planner loads it on open). */
 export async function savePlanToDb(file: IeegPlanFile): Promise<void> {
   const figure: FigureId = isFigureId(file.figure) ? file.figure : "legacy";
+  await savePlanSession({ ...file, figure });
   saveFigurePref(figure);
-  await db.transaction("rw", db.electrodes, db.session, db.sketches, db.texts, async () => {
-    await db.electrodes.clear();
-    await db.electrodes.bulkAdd(file.electrodes);
-    await db.sketches.clear();
-    await db.sketches.bulkAdd(file.sketches ?? []);
-    await db.texts.clear();
-    await db.texts.bulkAdd(file.texts ?? []);
-    await db.session.clear();
-    await db.session.put({ key: "current", patientLabel: file.patientLabel ?? "", planNotes: file.planNotes ?? "", figure, updatedAt: new Date().toISOString() });
+}
+
+type PlanSession = Pick<IeegPlanFile, "electrodes" | "sketches" | "texts" | "patientLabel" | "planNotes"> & { figure: FigureId };
+
+/** Use the same atomic write for imported files and planner edits. */
+export async function savePlanSession(plan: PlanSession, autosave = false): Promise<void> {
+  const { electrodes, figure, patientLabel, planNotes } = plan;
+  const sketches = plan.sketches ?? [], texts = plan.texts ?? [];
+  await db.transaction("rw", db.electrodes, db.session, db.sketches, db.texts, async tx => {
+    const writes = [
+      db.electrodes.clear(), db.electrodes.bulkAdd(electrodes),
+      db.sketches.clear(), db.sketches.bulkAdd(sketches),
+      db.texts.clear(), db.texts.bulkAdd(texts),
+      db.session.put({
+        key: "current", patientLabel: patientLabel ?? "", planNotes: planNotes ?? "", figure,
+        sketchIds: sketches.map(s => s.id), textIds: texts.map(t => t.id), updatedAt: new Date().toISOString(),
+      }),
+    ];
+    // Submit the whole autosave before yielding. A reload can otherwise interrupt
+    // the implicit commit while the browser is delivering request callbacks.
+    if (autosave) tx.idbtrans.commit?.();
+    await Promise.all(writes);
   });
 }

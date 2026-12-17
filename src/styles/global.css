@@ -120,6 +120,25 @@ select {
   opacity: 0.45;
   cursor: not-allowed;
 }
+.electrode-delete {
+  padding: 0;
+  height: 26px;
+  color: var(--muted);
+}
+.electrode-delete:hover, .electrode-delete:focus-visible {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.entry-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 2px 28px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.entry-only button { padding: 3px 6px; color: var(--accent); }
 
 .field {
   display: flex;

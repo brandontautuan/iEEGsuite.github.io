@@ -1,9 +1,10 @@
 import { jsPDF } from "jspdf";
-import { captureNode, getImageSize } from "./capture";
+import { getImageSize, type CapturedView } from "./capture";
 import type { Electrode } from "../../types";
 
 interface PdfOptions {
-  node: HTMLElement;
+  overview: string;
+  currentView?: CapturedView;
   electrodes: Electrode[];
   patientLabel: string;
   planNotes: string;
@@ -12,7 +13,8 @@ interface PdfOptions {
 }
 
 export async function exportWorkspacePdf({
-  node,
+  overview,
+  currentView,
   electrodes,
   patientLabel,
   planNotes,
@@ -24,18 +26,19 @@ export async function exportWorkspacePdf({
   const pageH = doc.internal.pageSize.getHeight();
   const margin = 36;
 
-  // ---------- Page 1: Overview ----------
-  drawHeader(doc, "iEEGmap -- Overview", patientLabel, institution, pageW, margin);
-  const dataUrl = await captureNode(node, 2);
-  const { width: iw, height: ih } = await getImageSize(dataUrl);
-  const availW = pageW - margin * 2;
-  const availH = pageH - margin * 2 - 40;
-  const scale = Math.min(availW / iw, availH / ih);
-  const drawW = iw * scale;
-  const drawH = ih * scale;
-  doc.addImage(dataUrl, "PNG", (pageW - drawW) / 2, margin + 40, drawW, drawH);
+  const addView = async (title: string, image: string) => {
+    drawHeader(doc, title, patientLabel, institution, pageW, margin);
+    const { width, height } = await getImageSize(image);
+    const scale = Math.min((pageW - margin * 2) / width, (pageH - margin * 2 - 40) / height);
+    doc.addImage(image, "PNG", (pageW - width*scale) / 2, margin + 40, width*scale, height*scale);
+  };
+  if (currentView) {
+    await addView(`iEEGmap -- Current view · ${currentView.label}`, currentView.image);
+    doc.addPage();
+  }
+  await addView("iEEGmap -- Overview", overview);
 
-  // ---------- Page 2: Electrode Table ----------
+  // Electrode table
   doc.addPage();
   drawHeader(doc, "iEEGmap -- Electrode Table", patientLabel, institution, pageW, margin);
   const sorted = [...electrodes].sort((a, b) => a.order - b.order);
@@ -79,7 +82,7 @@ export async function exportWorkspacePdf({
     y += 18;
   });
 
-  // ---------- Page 3: Notes ----------
+  // Notes
   doc.addPage();
   drawHeader(doc, "iEEGmap -- Notes", patientLabel, institution, pageW, margin);
   y = margin + 60;

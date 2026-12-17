@@ -1,10 +1,17 @@
-import { useCallback, useRef, useState } from "react";
+import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
+import "../styles/brain.css";
 import type { Electrode, FreehandSketch, GridElectrode, Point, TextAnnotation } from "../types";
 import { REF_W } from "../lib/constants";
 import { figureImageUrl } from "../lib/figures";
 import { useCanvasHeight } from "../lib/useFigure";
+import { cameraOrientation, W, H } from "../lib/cortex";
+import type { WireExport } from "../lib/depthWires";
+import { captureBrain, captureFlatFigure, type CapturedView } from "../lib/export/capture";
+import { constrainPoint, MAX_ZOOM, toPlan, viewport, type Focus } from "../lib/brainViewport";
+import { depthMarks, projectElectrode, referenceOpacity, useCortex, type ProjectedElectrode } from "../lib/useCortex";
 import { darkenHex } from "../lib/color";
+import { depthLabels } from "../lib/depthLabels";
 import { centroid, clampTranslation } from "../lib/geometry";
 import {
   contactRadiusPx,
@@ -32,7 +39,22 @@ type SketchDrag = { sketchId: string; startX: number; startY: number; originalPo
 
 const MIN_POINT_SPACING = 5; // svg units, thins freehand path points
 
-export default function BrainCanvas() {
+export interface BrainView {
+  capture: (current: boolean, pixelRatio: number) => Promise<CapturedView>;
+  finishDrag: () => void;
+  leaveFocus: () => boolean;
+  nudge: (p: Point, dx: number, dy: number) => Point;
+  snapshot: () => {
+    background?: string;
+    wireExport?: WireExport;
+    electrodes: ProjectedElectrode[];
+    sketches: FreehandSketch[];
+    texts: TextAnnotation[];
+  };
+}
+
+type CanvasProps = { opacity: number | null; exportCurrent: boolean; onReadyChange: (ready: boolean) => void };
+const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ opacity, exportCurrent, onReadyChange }, ref) {
   const electrodes = useStore((s) => s.electrodes);
   const sketches = useStore((s) => s.sketches);
   const texts = useStore((s) => s.texts);
@@ -59,12 +81,86 @@ export default function BrainCanvas() {
   const figure = useStore((s) => s.figure);
   // Canvas is REF_W wide for every figure; its height follows the active figure's aspect ratio.
   const REF_H = useCanvasHeight();
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [canvasWidth, setCanvasWidth] = useState(980);
+  useLayoutEffect(() => {
+    const container = viewportRef.current!;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width) setCanvasWidth(entry.contentRect.width);
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+  const cortex = useCortex(figure === "3d", electrodes, opacity, selectedId);
+  useLayoutEffect(() => onReadyChange(cortex.ready), [cortex.ready, onReadyChange]);
+  const { project, pick, view, wires } = cortex;
+  const cameras = cortex.cameras ?? standardCameras;
+  // The SVG and editable PowerPoint shapes must use the same camera projection.
+  const annotations = (standard = false) => {
+    const map = standard ? cortex.projectStandard : project;
+    const hidden = (p: Point) => cortex.isOccluded(p, standard);
+    const otherView = (p: Point) => cortex.projectOtherView(p, standard);
+    return {
+      electrodes: electrodes.map(e => ({
+        ...projectElectrode(e, map, hidden, otherView), projections: cortex.projectLead(e.id, standard),
+      })),
+      sketches: sketches.map(s => ({ ...s, points: s.points.map(map) })),
+      texts: texts.map(t => ({ ...t, position: map(t.position) })),
+    };
+  };
+  const visible = annotations();
+  const bounds = viewport(view);
+  const inView = (p: Point) => !view || (p.x >= bounds.x && p.x < bounds.x + bounds.size &&
+    p.y >= bounds.y && p.y < bounds.y + bounds.size);
+  const hasReference = visible.electrodes.some(e => {
+    if (e.type === "grid") return false;
+    const { entries, targets } = depthMarks(e, true, !!wires);
+    return [...entries, ...targets].some(m => m.reference && inView(m.point));
+  });
+  useImperativeHandle(ref, () => ({
+    capture: async (current, pixelRatio) => {
+      if (figure !== "3d") {
+        return { image: await captureFlatFigure(svgRef.current!.parentElement!, pixelRatio), label: "Overview" };
+      }
+      const focus = current ? view : null;
+      const surface = current ? (focus ? cortex.detail : cortex.canvas).current : cortex.standardCanvas();
+      if (!surface) throw new Error("3D surface is not ready");
+      const marks = current ? visible : annotations(true);
+      return {
+        image: await captureBrain(surface, overlay(focus, marks, !current), pixelRatio),
+        label: focus ? `${cameras[focus.tile].name} · ${Math.round(focus.zoom * 100)}% zoom` : "All views",
+      };
+    },
+    finishDrag: () => endDrag(),
+    leaveFocus: () => {
+      endDrag();
+      if (!view) return false;
+      cortex.close();
+      return true;
+    },
+    nudge: (point, dx, dy) => {
+      if (selectedId && cortex.isOccluded(point) &&
+        electrodes.some(e => e.id === selectedId && e.type !== "grid")) return point;
+      const p = project(point);
+      const { x, y, size } = viewport(view);
+      // An entry and its target can belong to different views. Never move
+      // a hidden endpoint onto the visible surface with an arrow key.
+      if (view && (p.x < x || p.x >= x + size || p.y < y || p.y >= y + size)) return point;
+      return pick(constrainPoint(view, { x: p.x + dx * size, y: p.y + dy * size }));
+    },
+    snapshot: () => ({
+      background: cortex.standardCanvas()?.toDataURL(),
+      wireExport: cortex.wireExport,
+      ...annotations(true),
+    }),
+  }));
 
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<DragTarget | null>(null);
   const [currentPath, setCurrentPath] = useState<Point[] | null>(null);
   const drawingRef = useRef(false);
   const movedRef = useRef(false);
+  const dragStart = useRef({ x: 0, y: 0 });
   const prevSelectedRef = useRef<string | null>(null);
   const sketchDragRef = useRef<SketchDrag | null>(null);
   const sketchMovedRef = useRef(false);
@@ -77,10 +173,8 @@ export default function BrainCanvas() {
 
   const clientToNormalized = useCallback((clientX: number, clientY: number): Point => {
     const rect = svgRef.current!.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
-    return { x, y };
-  }, []);
+    return toPlan(view, { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height });
+  }, [view]);
 
   /** Pointer position in REF pixel space -- the SVG viewBox coordinate system. */
   const clientToPixels = useCallback(
@@ -95,10 +189,11 @@ export default function BrainCanvas() {
     (e: React.PointerEvent) => {
       const target = dragRef.current;
       if (!target) return;
+      if (!movedRef.current && Math.hypot(e.clientX - dragStart.current.x, e.clientY - dragStart.current.y) < 3) return;
       movedRef.current = true;
 
       if (target.kind === "point") {
-        const point = clientToNormalized(e.clientX, e.clientY);
+        const point = pick(clientToNormalized(e.clientX, e.clientY));
         updateElectrode(target.electrodeId, { [target.field]: point } as unknown as Partial<Electrode>);
         return;
       }
@@ -107,48 +202,51 @@ export default function BrainCanvas() {
         const p = clientToPixels(e.clientX, e.clientY);
         textMovedRef.current = true;
         updateText(target.textId, {
-          position: {
-            x: Math.min(1, Math.max(0, (p.x - target.grab.x) / REF_W)),
-            y: Math.min(1, Math.max(0, (p.y - target.grab.y) / REF_H)),
-          },
+          position: pick(constrainPoint(view, {
+            x: (p.x - target.grab.x) / REF_W,
+            y: (p.y - target.grab.y) / REF_H,
+          })),
         });
         return;
       }
 
       // Grid drags read the live electrode, so resize/rotate always work from current geometry.
-      const grid = useStore
+      const stored = useStore
         .getState()
         .electrodes.find((el) => el.id === target.electrodeId && el.type === "grid") as GridElectrode | undefined;
-      if (!grid) return;
+      if (!stored) return;
+      const grid = { ...stored, center: project(stored.center) };
       const p = clientToPixels(e.clientX, e.clientY);
 
       if (target.kind === "grid-move") {
         updateElectrode(grid.id, {
-          center: {
-            x: Math.min(1, Math.max(0, (p.x - target.grab.x) / REF_W)),
-            y: Math.min(1, Math.max(0, (p.y - target.grab.y) / REF_H)),
-          },
+          center: pick(constrainPoint(view, {
+            x: (p.x - target.grab.x) / REF_W,
+            y: (p.y - target.grab.y) / REF_H,
+          })),
         } as Partial<Electrode>);
         return;
       }
 
       if (target.kind === "grid-resize") {
         // Shift keeps the array's current aspect ratio while resizing.
-        updateElectrode(grid.id, resizeFromCorner(grid, target.corner, p, REF_H, e.shiftKey) as Partial<Electrode>);
+        const size = resizeFromCorner(grid, target.corner, p, REF_H, e.shiftKey);
+        updateElectrode(grid.id, { ...size, center: pick(constrainPoint(view, size.center)) });
         return;
       }
 
       // grid-rotate: Shift snaps to 15-degree increments.
       updateElectrode(grid.id, { rotation: rotationFromPointer(grid, p, REF_H, e.shiftKey) } as Partial<Electrode>);
     },
-    [clientToNormalized, clientToPixels, updateElectrode, updateText, REF_H]
+    [clientToNormalized, clientToPixels, updateElectrode, updateText, REF_H, pick, project, view]
   );
 
   const startDrag = (e: React.PointerEvent, target: DragTarget) => {
-    if (placementMode) return;
+    if (placementMode || !e.isPrimary || e.button !== 0) return;
     e.stopPropagation();
     (e.target as Element).setPointerCapture(e.pointerId);
     movedRef.current = false;
+    dragStart.current = { x: e.clientX, y: e.clientY };
     dragRef.current = target;
     beginHistoryBatch();
     if (target.kind === "text-move") {
@@ -197,7 +295,7 @@ export default function BrainCanvas() {
   };
 
   const startSketchDrag = (e: React.PointerEvent, sketch: FreehandSketch) => {
-    if (placementMode) return;
+    if (placementMode || !e.isPrimary || e.button !== 0) return;
     e.stopPropagation();
     (e.target as Element).setPointerCapture(e.pointerId);
     const point = clientToNormalized(e.clientX, e.clientY);
@@ -222,10 +320,10 @@ export default function BrainCanvas() {
       const rawDy = point.y - drag.startY;
       if (Math.abs(rawDx) > 0.001 || Math.abs(rawDy) > 0.001) sketchMovedRef.current = true;
       const { x: dx, y: dy } = clampTranslation(drag.originalPoints, rawDx, rawDy);
-      const newPoints = drag.originalPoints.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+      const newPoints = drag.originalPoints.map((p) => pick({ x: p.x + dx, y: p.y + dy }));
       updateSketch(drag.sketchId, { points: newPoints });
     },
-    [clientToNormalized, updateSketch]
+    [clientToNormalized, updateSketch, pick]
   );
 
   const handleSketchClick = (sketchId: string) => {
@@ -236,19 +334,32 @@ export default function BrainCanvas() {
     sketchMovedRef.current = false;
   };
 
-  const endDrag = () => {
-    if (dragRef.current || sketchDragRef.current) endHistoryBatch();
+  const endDrag = useCallback(() => {
+    if (!dragRef.current && !sketchDragRef.current) return;
     dragRef.current = null;
-  };
+    sketchDragRef.current = null;
+    endHistoryBatch();
+  }, [endHistoryBatch]);
 
-  const onSvgPointerDown = (e: React.PointerEvent) => {
+  // Removing the focused SVG can drop pointer capture before pointerup.
+  // Never leave an open history batch blocking the next plan edit.
+  useLayoutEffect(() => {
+    window.addEventListener("blur", endDrag);
+    return () => {
+      window.removeEventListener("blur", endDrag);
+      endDrag();
+    };
+  }, [endDrag, view?.tile]);
+
+  const onSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!e.isPrimary || e.button !== 0) return;
     if (textMode) {
       // One click places one label; re-arm from the toolbar to place another.
-      addText(clientToNormalized(e.clientX, e.clientY));
+      addText(pick(clientToNormalized(e.clientX, e.clientY)));
       setTextMode(false);
       return;
     }
-    if (!drawMode) return;
+    if (!drawMode) return cortex.start(e, clientToNormalized(e.clientX, e.clientY));
     (e.target as Element).setPointerCapture(e.pointerId);
     const point = clientToNormalized(e.clientX, e.clientY);
     drawingRef.current = true;
@@ -256,10 +367,11 @@ export default function BrainCanvas() {
     setSelectedSketchId(null);
   };
 
-  const onSvgPointerMove = (e: React.PointerEvent) => {
+  const onSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!e.isPrimary) return;
     if (dragRef.current) return onMarkerPointerMove(e);
     if (sketchDragRef.current) return onSketchPointerMove(e);
-    if (!drawMode || !drawingRef.current) return;
+    if (!drawingRef.current) return cortex.move(e);
     const point = clientToNormalized(e.clientX, e.clientY);
     setCurrentPath((prev) => {
       if (!prev) return [point];
@@ -271,67 +383,82 @@ export default function BrainCanvas() {
     });
   };
 
-  const onSvgPointerUp = () => {
+  const onSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!e.isPrimary) return;
+    cortex.stop(e);
     endDrag();
-    sketchDragRef.current = null;
     if (drawMode && drawingRef.current) {
       drawingRef.current = false;
-      setCurrentPath((prev) => {
-        if (prev && prev.length >= 3) addSketch(prev);
-        return null;
-      });
+      if (currentPath && currentPath.length >= 3) addSketch(currentPath.map(pick));
+      setCurrentPath(null);
     }
   };
 
-  return (
-    <div
-      style={{
-        width: "100%",
-        maxWidth: 980,
-        margin: "0 auto",
-        aspectRatio: `${REF_W} / ${REF_H}`,
-        position: "relative",
-      }}
-    >
+  const overlay = (focus: Focus | null, exportMarks?: typeof visible, standard = false) => {
+    const orientations = standard ? standardCameras : cameras;
+    const marks = exportMarks ?? visible;
+    const { x, y, size } = viewport(focus);
+    const zoom = focus?.zoom ?? 1;
+    const is3D = figure === "3d";
+    const activeLead = !standard && is3D && marks.electrodes.some(e => e.id === selectedId && e.projections?.length);
+    const selection = !exportMarks || activeLead ? selectedId : null;
+    // Counteract SVG scaling on narrow screens and while resizing the sidebar.
+    // Fixed exports use a constant size independent of the browser window.
+    const nameSize = standard ? 21 : Math.max((focus ? 17 : 21) / zoom,
+      (focus ? 14 : 12) * REF_W * size / canvasWidth);
+    const labels = showNames && is3D ? depthLabels(marks.electrodes, nameSize, 15 / zoom, focus) : undefined;
+    return (
       <svg
-        ref={svgRef}
-        viewBox={`0 0 ${REF_W} ${REF_H}`}
+        ref={!exportMarks && focus === view ? svgRef : undefined}
+        viewBox={`${x * REF_W} ${y * REF_H} ${size * REF_W} ${size * REF_H}`}
         preserveAspectRatio="none"
         width="100%"
         height="100%"
         onPointerDown={onSvgPointerDown}
         onPointerMove={onSvgPointerMove}
         onPointerUp={onSvgPointerUp}
+        onPointerCancel={onSvgPointerUp}
         onPointerLeave={onSvgPointerUp}
+        onLostPointerCapture={onSvgPointerUp}
         style={{
+          position: "relative",
           display: "block",
-          background: "#fff",
-          borderRadius: 14,
-          border: "1px solid var(--line)",
-          cursor: placementMode ? "crosshair" : "default",
+          background: cortex.ready ? "transparent" : "#fff",
+          borderRadius: exportMarks ? 0 : 14,
+          boxShadow: exportMarks ? "none" : "inset 0 0 0 1px var(--line)",
+          cursor: placementMode ? "crosshair" : cortex.ready ? "grab" : "default",
+          touchAction: cortex.ready ? "none" : undefined,
         }}
       >
-        <image href={figureImageUrl(figure)} x={0} y={0} width={REF_W} height={REF_H} />
+        {!cortex.ready && <image href={figureImageUrl(figure)} x={0} y={0} width={REF_W} height={REF_H} />}
 
-        {/* quadrant labels */}
-        <QuadLabel x={REF_W * 0.02} y={REF_H * 0.045} text="Left Lateral" />
-        <QuadLabel x={REF_W * 0.98} y={REF_H * 0.045} text="Right Lateral" anchorEnd />
-        <QuadLabel x={REF_W * 0.02} y={REF_H * 0.535} text="Left Medial" />
-        <QuadLabel x={REF_W * 0.98} y={REF_H * 0.535} text="Right Medial" anchorEnd />
+        {orientations.map((camera, tile) => {
+          if (focus && tile !== focus.tile) return null;
+          const bounds = focus ? viewport(focus) : viewport({ tile, zoom: 1, x: 0, y: 0 });
+          return <ViewLabels key={tile} camera={camera} bounds={bounds} height={REF_H}
+            showName={!focus || !!exportMarks} alignRight={!focus && tile % 2 === 1} />;
+        })}
+
+        {exportMarks && wires?.paths.some(p => p.contactCount && (!focus || p.side === focus.tile % 2)) && (
+          <text x={(x + size*0.018)*REF_W} y={(y + size*0.98)*REF_H}
+            fill="#566d7d" fontSize={size*22} fontWeight={600} stroke="white"
+            strokeWidth={size*5} paintOrder="stroke">Schematic contact spacing</text>
+        )}
 
         {/* freehand sketches (semi-transparent regions), drawn above the template, below markers */}
         <g style={{ pointerEvents: placementMode ? "none" : "auto" }}>
-          {sketches.map((sk) => (
+          {marks.sketches.map((sk) => (
             <SketchShape
               key={sk.id}
               sketch={sk}
-              isSelected={sk.id === selectedSketchId}
+              labelSize={is3D ? nameSize * 0.9 : 15}
+              isSelected={!exportMarks && sk.id === selectedSketchId}
               onPointerDown={(e) => startSketchDrag(e, sk)}
               onClick={() => handleSketchClick(sk.id)}
             />
           ))}
         </g>
-        {currentPath && currentPath.length > 1 && (
+        {!exportMarks && currentPath && currentPath.length > 1 && (
           <polyline
             points={currentPath.map((p) => `${p.x * REF_W},${p.y * REF_H}`).join(" ")}
             fill="none"
@@ -343,12 +470,18 @@ export default function BrainCanvas() {
         )}
 
         <g style={{ pointerEvents: placementMode ? "none" : "auto" }}>
-          {electrodes.map((e) => (
+          {marks.electrodes.map((e) => (
             <ElectrodeMarks
               key={e.id}
               electrode={e}
-              isSelected={e.id === selectedId}
-              isHighlighted={e.id === hoveredId || e.id === selectedId}
+              zoom={zoom}
+              is3D={is3D}
+              wires={!!wires}
+              labels={labels}
+              nameSize={nameSize}
+              muted={activeLead && e.id !== selectedId && !!e.projections?.length}
+              isSelected={e.id === selection}
+              isHighlighted={e.id === selection || (!exportMarks && e.id === hoveredId)}
               showNames={showNames}
               onSelect={() => handleElectrodeClick(e.id)}
               onHover={(v) => setHovered(v ? e.id : null)}
@@ -360,11 +493,11 @@ export default function BrainCanvas() {
 
         {/* text annotations sit on top so they stay readable and easy to grab */}
         <g style={{ pointerEvents: placementMode ? "none" : "auto" }}>
-          {texts.map((t) => (
+          {marks.texts.map((t) => (
             <TextMark
               key={t.id}
               text={t}
-              isSelected={t.id === selectedTextId}
+              isSelected={!exportMarks && t.id === selectedTextId}
               onPointerDown={(e) => startTextDrag(e, t)}
               onClick={() => handleTextClick(t.id)}
               onDoubleClick={() => handleTextEdit(t)}
@@ -372,34 +505,112 @@ export default function BrainCanvas() {
           ))}
         </g>
       </svg>
-    </div>
-  );
-}
+    );
+  };
 
-function QuadLabel({ x, y, text, anchorEnd }: { x: number; y: number; text: string; anchorEnd?: boolean }) {
   return (
-    <text
-      x={x}
-      y={y}
-      fontSize={16}
-      fontFamily="Inter, sans-serif"
-      fontWeight={600}
-      fill="var(--muted, #647480)"
-      textAnchor={anchorEnd ? "end" : "start"}
-      style={{ userSelect: "none" }}
-    >
-      {text}
-    </text>
+    <>
+      {figure === "3d" && !cortex.ready && (
+        <div className="brain-status" role="status">
+          {cortex.error ? <>
+            <span>3D unavailable. Showing a 2D preview. Retry or switch to New to export.</span>
+            <button className="btn btn-sm" onClick={cortex.retry}>Retry 3D</button>
+          </> : "Loading 3D brain…"}
+        </div>
+      )}
+      <div ref={viewportRef} className="brain-viewport" style={{ aspectRatio: `${REF_W} / ${REF_H}` }}>
+        <div className="brain-layer" data-overview aria-hidden={view ? true : undefined}
+          style={{ pointerEvents: figure === "3d" && !cortex.ready ? "none" : undefined }}>
+          {figure === "3d" && (
+            <canvas ref={cortex.canvas} width={W * 2} height={H * 2} aria-label="3D cortical reference template" />
+          )}
+          {overlay(null)}
+        </div>
+        {view && (
+          <div className="brain-layer" ref={cortex.detailWrap}>
+            <canvas ref={cortex.detail} width={W} height={H} aria-label={cameras[view.tile].name} />
+            {overlay(view)}
+            <div className="brain-controls">
+              <div>
+                <button title="Back to all views (Esc)" onClick={cortex.close}>← All views</button>
+                <strong>{cameras[view.tile].name}</strong>
+              </div>
+              <div>
+                <button aria-label="Zoom out" disabled={view.zoom === 1} onClick={() => cortex.zoom(1 / 1.25)}>−</button>
+                <span>{Math.round(view.zoom * 100)}%</span>
+                <button aria-label="Zoom in" disabled={view.zoom === MAX_ZOOM} onClick={() => cortex.zoom(1.25)}>+</button>
+                <button title="Reset zoom and rotation" onClick={cortex.reset}>Reset</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+      {cortex.ready && (
+        <div className="brain-hints">
+          {electrodes.some(e => e.type !== "grid") && (
+            <div className="brain-key">
+              <span><b aria-hidden="true">●</b> Entry</span>
+              <span><b className="target-key" aria-hidden="true">×</b> Target</span>
+              {hasReference && <span className="reference-hint">Faded marks are read-only</span>}
+            </div>
+          )}
+          <span>{view ? "Scroll to zoom · Drag to rotate · Shift-drag to pan" : "Click a view to enlarge · Drag to rotate · Double-click to reset"}</span>
+          <span>Reference brain · {wires?.paths.some(p => p.contactCount)
+            ? "Schematic leads and contacts" : wires ? "Schematic paths" : "Approximate placements"}</span>
+          {(exportCurrent || wires) && (
+            <span style={{ flexBasis: "100%", color: "var(--accent)" }}>
+              {exportCurrent && "PDF and PowerPoint open with this view. Standard views follow."}
+              {wires && !wires.paths.length && " To see wires, add a depth electrode with a visible target."}
+              {wires && wires.paths.length > 0 && !exportCurrent && "PowerPoint includes front, side and top views."}
+              {wires && wires.skipped.length > 0 && ` No path for ${wires.skipped.join(", ")}. Place both ends on the same hemisphere at distinct points.`}
+            </span>
+          )}
+        </div>
+      )}
+    </>
+  );
+});
+
+export default BrainCanvas;
+
+const standardCameras = [0, 1, 2, 3].map(tile => cameraOrientation(tile));
+
+function ViewLabels({ camera, bounds, height, showName, alignRight }: {
+  camera: ReturnType<typeof cameraOrientation>;
+  bounds: ReturnType<typeof viewport>;
+  height: number;
+  showName: boolean;
+  alignRight: boolean;
+}) {
+  // Use a tile-sized coordinate system so edge cues stay in the viewport
+  // when zooming. Only the red guides are attached to the moving surface.
+  const { x, y, size } = bounds;
+  return (
+    <g transform={`translate(${x * REF_W} ${y * height}) scale(${size})`}
+      fontFamily="Inter, sans-serif" fontWeight={600} fontSize={32} fill="#566d7d"
+      stroke="white" strokeWidth={7} strokeLinejoin="round" paintOrder="stroke"
+      style={{ userSelect: "none", pointerEvents: "none" }}>
+      {showName && <text x={REF_W * (alignRight ? 0.96 : 0.04)} y={height * 0.085}
+        textAnchor={alignRight ? "end" : "start"}>{camera.name}</text>}
+      {camera.turned && <>
+        <text x={24} y={height / 2}>{camera.left}</text>
+        <text x={REF_W - 24} y={height / 2} textAnchor="end">{camera.right}</text>
+        <text x={REF_W / 2} y={42} textAnchor="middle">{camera.top}</text>
+        <text x={REF_W / 2} y={height - 20} textAnchor="middle">{camera.bottom}</text>
+      </>}
+    </g>
   );
 }
 
 function SketchShape({
   sketch,
+  labelSize,
   isSelected,
   onPointerDown,
   onClick,
 }: {
   sketch: FreehandSketch;
+  labelSize: number;
   isSelected: boolean;
   onPointerDown: (e: React.PointerEvent) => void;
   onClick: () => void;
@@ -420,12 +631,12 @@ function SketchShape({
       <text
         x={c.x * REF_W}
         y={c.y * REF_H}
-        fontSize={15}
+        fontSize={labelSize}
         fontFamily="IBM Plex Mono, ui-monospace, monospace"
         fontWeight={600}
         fill={darkenHex(sketch.color, 0.35)}
         stroke="#ffffff"
-        strokeWidth={3.5}
+        strokeWidth={labelSize * 0.23}
         paintOrder="stroke"
         textAnchor="middle"
         dominantBaseline="middle"
@@ -439,6 +650,12 @@ function SketchShape({
 
 function ElectrodeMarks({
   electrode,
+  zoom,
+  is3D,
+  wires,
+  labels,
+  nameSize,
+  muted,
   isSelected,
   isHighlighted,
   showNames,
@@ -447,7 +664,13 @@ function ElectrodeMarks({
   onStartDrag,
   onStartGridBodyDrag,
 }: {
-  electrode: Electrode;
+  electrode: ProjectedElectrode;
+  zoom: number;
+  is3D: boolean;
+  wires: boolean;
+  labels?: ReturnType<typeof depthLabels>;
+  nameSize: number;
+  muted: boolean;
   isSelected: boolean;
   isHighlighted: boolean;
   showNames: boolean;
@@ -456,11 +679,11 @@ function ElectrodeMarks({
   onStartDrag: (e: React.PointerEvent, target: DragTarget) => void;
   onStartGridBodyDrag: (e: React.PointerEvent, grid: GridElectrode) => void;
 }) {
-  const opacity = isHighlighted ? 1 : 0.85;
-  const strokeW = isSelected ? 3 : isHighlighted ? 2.2 : 1.5;
+  const opacity = isHighlighted ? 1 : muted ? 0.75 : is3D ? 0.95 : 0.85;
+  const strokeW = (isSelected ? 3 : isHighlighted ? 2.2 : 1.5) / zoom;
   const color = isHighlighted ? darkenHex(electrode.color, 0.22) : electrode.color;
-  const dotR = isHighlighted ? 13 : 9;
-  const xR = isHighlighted ? 12 : 8; // Adjust these values to change the planner X-marker size.
+  const dotR = (isHighlighted ? 13 : 9) / zoom;
+  const xR = (isHighlighted ? 12 : 8) / zoom;
 
   if (electrode.type === "grid") {
     return (
@@ -479,59 +702,45 @@ function ElectrodeMarks({
     );
   }
 
-  if (electrode.type === "lateral-medial") {
-    return (
-      <g opacity={opacity} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)} onClick={onSelect}>
-        <EntryDot
-          point={electrode.entry}
-          color={color}
-          strokeW={strokeW}
-          r={dotR}
-          onPointerDown={(e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: "entry" })}
-        />
-        {electrode.showTarget !== false && (
+  const paired = electrode.type === "lateral-medial";
+  const { entries, targets, lines } = depthMarks(electrode, is3D, wires, isSelected);
+
+  return (
+    <g data-electrode={electrode.id} opacity={is3D ? 1 : opacity} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)} onClick={onSelect}>
+      <g opacity={is3D ? opacity : 1}>
+        {lines.map(({ entry, target, opacity }, i) => (
+          <TrajectoryLine key={i} a={entry} b={target} color={color} strokeW={is3D ? strokeW + (isSelected ? 2 : 0.9) / zoom : strokeW} opacity={opacity} zoom={zoom} />
+        ))}
+        {entries.map(({ point, reference }, i) => (
+          <EntryDot
+            key={i}
+            point={point}
+            color={color}
+            strokeW={strokeW}
+            r={dotR}
+            onPointerDown={reference ? undefined : (e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: paired ? "entry" : "lateralStart" })}
+          />
+        ))}
+        {targets.map(({ point, reference }, i) => (
           <TargetX
-            point={electrode.target}
+            key={i}
+            point={point}
+            zoom={zoom}
             color={color}
             strokeW={strokeW}
             r={xR}
-            onPointerDown={(e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: "target" })}
+            onPointerDown={reference ? undefined : (e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: paired ? "target" : "lateralEnd" })}
           />
-        )}
-        {showNames && (
-          <>
-            <NameLabel point={electrode.entry} text={electrode.name} color={color} dy={dotR + 16} />
-            {electrode.showTarget !== false && (
-              <NameLabel point={electrode.target} text={electrode.name} color={color} dy={xR + 16} />
-            )}
-          </>
-        )}
+        ))}
       </g>
-    );
-  }
-
-  return (
-    <g opacity={opacity} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)} onClick={onSelect}>
-      <TrajectoryLine a={electrode.lateralStart} b={electrode.lateralEnd} color={color} strokeW={strokeW} />
-      <EntryDot
-        point={electrode.lateralStart}
-        color={color}
-        strokeW={strokeW}
-        r={dotR}
-        onPointerDown={(e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: "lateralStart" })}
-      />
-      {electrode.showTarget !== false && (
-        <TargetX
-          point={electrode.lateralEnd}
-          color={color}
-          strokeW={strokeW}
-          r={xR}
-          onPointerDown={(e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: "lateralEnd" })}
-        />
-      )}
-      {showNames && (
-        <NameLabel point={electrode.lateralStart} text={electrode.name} color={color} dy={-(dotR + 10)} />
-      )}
+      {showNames && [...entries, ...targets].map(({ point, label, below }, i) => {
+        const position = labels?.get(point);
+        if (!label || (labels && !position)) return null;
+        const r = i < entries.length ? dotR : xR;
+        return <NameLabel key={i} point={position?.center ?? point} from={point} leader={position?.leader}
+          text={electrode.name} color={is3D ? darkenHex(electrode.color, 0.34) : color}
+          font={is3D ? nameSize : 15} dy={is3D ? nameSize * 0.34 : below ? r + 16 : -(r + 10)} />;
+      })}
     </g>
   );
 }
@@ -740,25 +949,31 @@ function TextMark({
   );
 }
 
-function NameLabel({ point, text, color, dy }: { point: Point; text: string; color: string; dy: number }) {
+function NameLabel({ point, from, leader, text, color, dy, font }: {
+  point: Point; from: Point; leader?: Point; text: string; color: string; dy: number; font: number;
+}) {
   const REF_H = useCanvasHeight();
-  return (
+  return <>
+    {leader && <line x1={from.x * REF_W} y1={from.y * REF_H}
+      x2={leader.x * REF_W} y2={leader.y * REF_H} stroke={color} strokeOpacity={0.6}
+      strokeWidth={font * 0.07} pointerEvents="none" />}
     <text
+      data-electrode-name=""
       x={point.x * REF_W}
       y={point.y * REF_H + dy}
-      fontSize={15}
+      fontSize={font}
       fontFamily="IBM Plex Mono, ui-monospace, monospace"
       fontWeight={600}
       fill={color}
       stroke="#ffffff"
-      strokeWidth={3.5}
+      strokeWidth={font * 0.27}
       paintOrder="stroke"
       textAnchor="middle"
       style={{ userSelect: "none", pointerEvents: "none" }}
     >
       {text}
     </text>
-  );
+  </>;
 }
 
 function EntryDot({
@@ -772,11 +987,13 @@ function EntryDot({
   color: string;
   strokeW: number;
   r: number;
-  onPointerDown: (e: React.PointerEvent) => void;
+  onPointerDown?: (e: React.PointerEvent) => void;
 }) {
   const REF_H = useCanvasHeight();
   return (
     <circle
+      data-entry={onPointerDown ? "handle" : "reference"}
+      opacity={onPointerDown ? 1 : referenceOpacity}
       cx={point.x * REF_W}
       cy={point.y * REF_H}
       r={r}
@@ -784,40 +1001,45 @@ function EntryDot({
       stroke="#fff"
       strokeWidth={strokeW}
       onPointerDown={onPointerDown}
-      style={{ cursor: "grab" }}
+      style={onPointerDown ? { cursor: "grab" } : { pointerEvents: "none" }}
     />
   );
 }
 
 function TargetX({
   point,
+  zoom,
   color,
   strokeW,
   r,
   onPointerDown,
 }: {
   point: Point;
+  zoom: number;
   color: string;
   strokeW: number;
   r: number;
-  onPointerDown: (e: React.PointerEvent) => void;
+  onPointerDown?: (e: React.PointerEvent) => void;
 }) {
   const REF_H = useCanvasHeight();
   const cx = point.x * REF_W;
   const cy = point.y * REF_H;
-  const armWidth = strokeW + 4.5; // bold, short arms
+  const armWidth = strokeW + 4.5 / zoom;
   return (
-    <g onPointerDown={onPointerDown} style={{ cursor: "grab" }}>
-      <circle cx={cx} cy={cy} r={r + 6} fill="transparent" />
+    <g data-target={onPointerDown ? "handle" : "reference"} opacity={onPointerDown ? 1 : referenceOpacity}
+      onPointerDown={onPointerDown} style={onPointerDown ? { cursor: "grab" } : { pointerEvents: "none" }}>
+      {onPointerDown && <circle cx={cx} cy={cy} r={r + 6 / zoom} fill="transparent" />}
+      <path d={`M${cx-r},${cy-r}l${2*r},${2*r} M${cx-r},${cy+r}l${2*r},${-2*r}`}
+        stroke="#fff" strokeWidth={armWidth + 3 / zoom} strokeLinecap="round" />
       <line x1={cx - r} y1={cy - r} x2={cx + r} y2={cy + r} stroke={color} strokeWidth={armWidth} strokeLinecap="round" />
       <line x1={cx - r} y1={cy + r} x2={cx + r} y2={cy - r} stroke={color} strokeWidth={armWidth} strokeLinecap="round" />
-      <line x1={cx - r} y1={cy - r} x2={cx + r} y2={cy + r} stroke="#fff" strokeWidth={1.4} strokeLinecap="round" />
-      <line x1={cx - r} y1={cy + r} x2={cx + r} y2={cy - r} stroke="#fff" strokeWidth={1.4} strokeLinecap="round" />
+      <line x1={cx - r} y1={cy - r} x2={cx + r} y2={cy + r} stroke="#fff" strokeWidth={1.4 / zoom} strokeLinecap="round" />
+      <line x1={cx - r} y1={cy + r} x2={cx + r} y2={cy - r} stroke="#fff" strokeWidth={1.4 / zoom} strokeLinecap="round" />
     </g>
   );
 }
 
-function TrajectoryLine({ a, b, color, strokeW }: { a: Point; b: Point; color: string; strokeW: number }) {
+function TrajectoryLine({ a, b, color, strokeW, opacity, zoom }: { a: Point; b: Point; color: string; strokeW: number; opacity: number; zoom: number }) {
   const REF_H = useCanvasHeight();
   return (
     <line
@@ -826,8 +1048,10 @@ function TrajectoryLine({ a, b, color, strokeW }: { a: Point; b: Point; color: s
       x2={b.x * REF_W}
       y2={b.y * REF_H}
       stroke={color}
+      strokeOpacity={opacity}
+      pointerEvents="none"
       strokeWidth={strokeW}
-      strokeDasharray="6 4"
+      strokeDasharray={`${6 / zoom} ${4 / zoom}`}
     />
   );
 }

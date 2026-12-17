@@ -41,14 +41,13 @@ export default function TextPanel() {
                 background: isActive ? "var(--accent-soft)" : "transparent",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div className="annotation-title">
                 <input
+                  aria-label="Label text"
                   value={t.content}
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => updateText(t.id, { content: e.target.value })}
                   style={{
-                    flex: 1,
-                    minWidth: 0,
                     fontSize: 12.5,
                     fontWeight: 600,
                     border: "1px solid transparent",
@@ -78,10 +77,7 @@ export default function TextPanel() {
                 </button>
               </div>
               {isActive && (
-                <div
-                  style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}
-                  onClick={(e) => e.stopPropagation()}
-                >
+                <div className="annotation-controls" onClick={(e) => e.stopPropagation()}>
                   <input
                     type="color"
                     value={t.color}
@@ -89,9 +85,7 @@ export default function TextPanel() {
                     style={{ width: 30, height: 26, padding: 2, cursor: "pointer" }}
                     title="Text color"
                   />
-                  <label
-                    style={{ fontSize: 11, color: "var(--muted)", display: "flex", alignItems: "center", gap: 6, flex: 1 }}
-                  >
+                  <label>
                     Size
                     <input
                       type="range"
@@ -100,7 +94,6 @@ export default function TextPanel() {
                       step={1}
                       value={t.fontSize}
                       onChange={(e) => updateText(t.id, { fontSize: Number(e.target.value) })}
-                      style={{ flex: 1 }}
                     />
                   </label>
                   <button

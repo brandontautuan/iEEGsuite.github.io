@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../store/useStore";
-import type { FigureId, Point, SIAnchor } from "../types";
+import type { LibraryId, Point, SIAnchor } from "../types";
 import { FIGURES, figureImageUrl, figureUnit } from "../lib/figures";
 
 type PickMode = "lateralStart" | "lateralEnd";
@@ -11,7 +11,7 @@ const PICK_LABELS: Record<PickMode, string> = {
 };
 
 // Coordinates here are in the native pixel space of the figure being edited.
-function makeEmptyDraft(figure: FigureId): SIAnchor {
+function makeEmptyDraft(figure: LibraryId): SIAnchor {
   const { width, height } = FIGURES[figure];
   return {
     lateralStart: [width * 0.2, height * 0.1],
@@ -23,10 +23,10 @@ function makeEmptyDraft(figure: FigureId): SIAnchor {
 
 // The legacy config keeps its original storage key so any queue already in progress survives.
 const STORAGE_KEY = "ieegmap-si-builder-changes";
-const storageKey = (figure: FigureId) => (figure === "legacy" ? STORAGE_KEY : `${STORAGE_KEY}-${figure}`);
+const storageKey = (figure: LibraryId) => (figure === "legacy" ? STORAGE_KEY : `${STORAGE_KEY}-${figure}`);
 
 /** Edits one figure's S-I config. Remount (key={figure}) when the figure changes. */
-export default function SuperiorInferiorBuilder({ figure }: { figure: FigureId }) {
+export default function SuperiorInferiorBuilder({ figure }: { figure: LibraryId }) {
   const cfg = FIGURES[figure];
   const REF_W = cfg.width;
   const REF_H = cfg.height;
