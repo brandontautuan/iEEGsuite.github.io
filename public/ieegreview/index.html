@@ -7,34 +7,67 @@
 <link rel="icon" type="image/svg+xml" href="../favicon.svg">
 <link rel="stylesheet" href="style.css"></head>
 <body>
+<header>
+<div class="dir"><a href="../" title="iEEGsuite home"><img src="../favicon.svg" alt="" width="22" height="22">iEEGsuite</a> <span>/</span> <b>iEEGreview</b></div>
+<span id="counts"></span>
+<div class="row">
+<button id="files" aria-controls="top" aria-expanded="true">Files &amp; session</button>
+<button id="bp" title="T1 planes for all electrodes and contacts, including hidden ones. Uses property markers.">Export PowerPoint</button>
+</div></header>
+<div id="banner">For research only. Not approved for clinical use or a substitute for physician assessment. Check the defaced T1 before sharing. Defacing cannot guarantee anonymity. Use Unload data on shared computers.</div>
 <div id="top">
-<div id="tl"><div class="dir"><a href="../" title="iEEGsuite home"><img src="../favicon.svg" alt="" width="22" height="22">iEEGsuite</a> <span>/</span> <b>iEEGreview</b></div>
-<div id="banner">For intracranial EEG planning and review. Not intended to replace physician assessment or not approved for clinical use. Everything stays on this computer. The T1 header is scrubbed and the face is removed automatically when the T1 is loaded. Defacing lowers the risk of recognition but does not guarantee anonymity (parts of the ears and the head shape can remain): check the T1 planes before you share screenshots or session files. Your current T1 and contacts are kept in this browser so a refresh restores them: use Unload data when you finish on a shared computer.</div></div>
-<label id="drop">Drop the T1 (.nii, .nii.gz, .mgz), contacts (Curry spreadsheet .csv, or .pom), FreeSurfer surfaces (lh.pial, rh.pial), table of properties or values (.xlsx, .csv; with X, Y, Z columns it also gives the coordinates) or a session (.ieegrev) here, or click to choose. Several files at once are fine<input type="file" id="fi" multiple hidden></label>
+<label id="drop">
+<strong>Drop a T1 MRI and contact coordinates here</strong>
+<span>Use a .nii, .nii.gz or .mgz scan and a Curry CSV or a table with <b>Name, X, Y, Z</b> in T1 millimeters.</span>
+<span>Also accepts .pom, FreeSurfer surfaces, .xlsx or .csv results and .ieegrev sessions.</span>
+<span class="choose">Choose files</span>
+<input type="file" id="fi" multiple>
+</label>
 <div id="exp"><h3>Session and export</h3>
 <div class="row"><input type="text" id="sn" maxlength="60" autocomplete="off" aria-label="Session name" placeholder="Session name (no patient identifiers)" title="Saved with the session and used as the name of downloaded files. Do not enter patient identifiers"></div>
 <div class="row"><button id="bs">Export .ieegrev file</button><button id="bx">Export iEEGrev.xlsx</button></div>
-<div class="row"><button id="bt">Export unlabeled coordinates xlsx</button><button id="bp" title="Slides of every electrode and contact on the T1 planes, framed by the current T1 planes zoom">Export T1 planes PowerPoint</button><button id="bn" title="The T1 planes PowerPoint slides as PNG pictures in a zip">Export PNG</button></div>
+<div class="row"><button id="bt">Export unlabeled coordinates xlsx</button><button id="bn" title="The T1 planes PowerPoint slides as PNG pictures in a zip">Export PNG</button></div>
 <div class="row"><button id="bb">Save in browser</button><button id="br">Unload data</button><button id="bc">Clear cache</button></div>
 <details><summary>Saved browser sessions</summary><div id="ses"></div></details></div>
+<div id="privacy">Files stay on this computer. The browser saves a working copy with the T1 header scrubbed and face removed. Avoid patient identifiers in names and notes.</div>
 </div>
 <div id="msg"></div><div id="warn"></div>
 <div id="load"><div class="box"><b>Loading…</b><progress id="pg"></progress><div id="pm"></div></div></div>
 <main>
 <section id="stage">
-<div class="row seg" id="mode"><span>Markers show</span><button data-m="props" title="Tick-box properties: colour, shape and size per property">Properties</button><button data-m="vals" title="Numeric values per contact (for example IED rate or HFA strength) by colour and size">Values</button></div>
-<div class="row"><button data-v="3d">3D electrodes</button><button data-v="t1">T1 planes</button><button data-v="ax">Along electrode</button></div>
+<div id="views" class="row"><div class="row"><button data-v="3d">3D electrodes</button><button data-v="t1">T1 planes</button><button data-v="ax">Along electrode</button></div>
+<div class="row seg" id="mode"><span>Markers show</span><button data-m="props" title="Tick-box properties: colour, shape and size per property">Properties</button><button data-m="vals" title="Numeric values per contact (for example IED rate or HFA strength) by colour and size">Values</button></div></div>
+<div class="row" id="toolbar">
+<div class="row" id="contacts" hidden>
+<button id="prev" title="Previous contact" aria-label="Previous contact">←</button>
+<select id="contact" aria-label="Selected contact" title="Jump to a contact"></select>
+<button id="next" title="Next contact" aria-label="Next contact">→</button>
+<span id="position"></span>
+<button id="refocus" hidden>Recenter</button>
+</div>
+<button id="settings" aria-controls="tools" aria-expanded="false">View controls</button>
+</div>
+<div id="tools" hidden>
 <div class="row" id="wl" hidden>T1 brightness/contrast <input type="range" id="lo" aria-label="Grey scale low end"><input type="range" id="hi" aria-label="Grey scale high end"></div>
-<div id="v3d"><div class="row"><button id="rl" title="Rotate the view to the left">⟲ Rotate left</button><button id="rr" title="Rotate the view to the right">⟳ Rotate right</button><button id="tu" title="Look from higher up">Tilt ▲</button><button id="td" title="Look from lower down">Tilt ▼</button><button id="kl" title="Roll the image counterclockwise around the axis you are looking along">Roll ⟲</button><button id="kr" title="Roll the image clockwise around the axis you are looking along">Roll ⟳</button><select id="pv" aria-label="Preset view"><option value="">Preset view…</option><option value="left">Left side</option><option value="right">Right side</option><option value="front">Front</option><option value="back">Back</option><option value="top">Top</option><option value="bottom">Bottom</option></select><label title="Show T1 slices together with the electrodes (needs a T1)"><input type="checkbox" id="sl"> T1 slices</label><label title="Show the FreeSurfer brain surface (load lh.pial and rh.pial)"><input type="checkbox" id="sf"> Brain surface</label></div>
+<div id="tools3d"><div class="row"><button id="rl" title="Rotate the view to the left">⟲ Rotate left</button><button id="rr" title="Rotate the view to the right">⟳ Rotate right</button><button id="tu" title="Look from higher up">Tilt ▲</button><button id="td" title="Look from lower down">Tilt ▼</button><button id="kl" title="Roll the image counterclockwise around the axis you are looking along">Roll ⟲</button><button id="kr" title="Roll the image clockwise around the axis you are looking along">Roll ⟳</button><select id="pv" aria-label="Preset view"><option value="">Preset view…</option><option value="left">Left side</option><option value="right">Right side</option><option value="front">Front</option><option value="back">Back</option><option value="top">Top</option><option value="bottom">Bottom</option></select><label title="Show T1 slices together with the electrodes (needs a T1)"><input type="checkbox" id="sl"> T1 slices</label><label title="Show the FreeSurfer brain surface (load lh.pial and rh.pial)"><input type="checkbox" id="sf"> Brain surface</label></div>
 <div class="row" id="sfp" hidden><label><input type="checkbox" id="sf_lh"> Left</label><label><input type="checkbox" id="sf_rh"> Right</label><span>Opacity</span><input type="range" id="sfa" min="0.1" max="1" step="0.05" aria-label="Surface opacity"><output id="sfv"></output><input type="color" id="sfc" title="Surface colour" aria-label="Surface colour"><button id="sfd" title="Back to the default opacity and colour">Default</button></div>
 <div id="slp" hidden>
 <div class="row"><label><input type="checkbox" class="so" data-x="2" checked> Axial</label><span>I</span><input type="range" class="sr" data-x="2" step="1" aria-label="Axial slice position"><span>S</span><output class="sv" data-x="2"></output></div>
 <div class="row"><label><input type="checkbox" class="so" data-x="1" checked> Coronal</label><span>P</span><input type="range" class="sr" data-x="1" step="1" aria-label="Coronal slice position"><span>A</span><output class="sv" data-x="1"></output></div>
 <div class="row"><label><input type="checkbox" class="so" data-x="0" checked> Sagittal</label><span>L</span><input type="range" class="sr" data-x="0" step="1" aria-label="Sagittal slice position"><span>R</span><output class="sv" data-x="0"></output></div></div>
 <div class="row"><label><input type="checkbox" id="lbl" checked> Electrode names in 3D</label></div>
-<canvas id="c3d" width="900" height="560"></canvas><div>Drag to rotate, scroll to zoom, click a contact to select it.</div></div>
-<div id="vt1" hidden><div class="g"><canvas id="t0" width="320" height="320"></canvas><canvas id="t1" width="320" height="320"></canvas><canvas id="t2" width="320" height="320"></canvas></div><div>Click to move the crosshair, scroll to change slice, Ctrl + scroll to zoom.</div></div>
-<div id="vax" hidden><div class="row"><button id="prev">Previous contact</button><button id="next">Next contact</button><span id="amsg"></span></div><div class="g"><canvas id="a0" width="320" height="320"></canvas><canvas id="a1" width="320" height="320"></canvas><canvas id="a2" width="320" height="320"></canvas></div><div>Two planes along the electrode axis, then a plane across it at the selected contact. Scroll to move a slice, Ctrl + scroll to zoom.</div></div>
+</div></div>
+<div id="v3d">
+<div id="images">
+<canvas id="c3d" width="1000" height="750" aria-label="3D electrodes and anatomy"></canvas>
+<div id="slices" hidden>
+<canvas id="s0" width="240" height="240" aria-label="Axial close-up"></canvas>
+<canvas id="s1" width="240" height="240" aria-label="Coronal close-up"></canvas>
+<canvas id="s2" width="240" height="240" aria-label="Sagittal close-up"></canvas>
+</div></div>
+<div class="hint">Drag to rotate, scroll to zoom, click a contact to select it.</div></div>
+<div id="vt1" hidden><div class="g"><canvas id="t0" width="320" height="320"></canvas><canvas id="t1" width="320" height="320"></canvas><canvas id="t2" width="320" height="320"></canvas></div><div>Click a marker to select it. Click elsewhere or Shift-click to move the crosshair. Scroll to change slice, Ctrl or ⌘ + scroll to zoom.</div></div>
+<div id="vax" hidden><div class="row"><span id="amsg"></span></div><div class="g"><canvas id="a0" width="320" height="320"></canvas><canvas id="a1" width="320" height="320"></canvas><canvas id="a2" width="320" height="320"></canvas></div><div>Two planes along the electrode axis, then a plane across it at the selected contact. Scroll to move a slice, Ctrl + scroll to zoom.</div></div>
 </section>
 <div id="rs" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
 <aside>
@@ -47,7 +80,7 @@
 </details>
 <details><summary id="psum">Properties and legend</summary><div id="props"></div>
 <div class="row" id="padd"><input id="np" placeholder="New column name" maxlength="30"><button id="ap" title="A column of tick boxes, with a shape and a color">Add property</button><button id="at" title="A column for free text, for example the location. Do not enter patient identifiers">Add text column</button></div></details>
-<div class="row"><h3>Electrodes</h3><button id="ea">Show all contacts</button></div>
+<div class="row" id="electrodes"><h3>Electrodes</h3><button id="ea">Show all contacts</button></div>
 <div class="sc"><table id="tbl"></table></div>
 </aside>
 </main>

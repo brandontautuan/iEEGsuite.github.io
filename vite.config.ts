@@ -7,7 +7,16 @@ import { resolve } from 'node:path'
 //   /ieegmap/    planner               (ieegmap/index.html)
 //   /ieegreview/ review tool           (public/ieegreview, plain files)
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), {
+    name: 'review-index',
+    configureServer(server) {
+      // Vite's public file handler needs an explicit index, unlike GitHub Pages.
+      server.middlewares.use((req, _res, next) => {
+        req.url = req.url?.replace(/^\/ieegreview\/(?=\?|$)/, '/ieegreview/index.html')
+        next()
+      })
+    },
+  }],
   base: '/',
   build: {
     rollupOptions: {

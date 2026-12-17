@@ -11,7 +11,17 @@ Review intracranial EEG results per contact on the patient's T1. **For intracran
    - the **brain surfaces** from FreeSurfer: `lh.pial` and `rh.pial` (both at once is fine), optional
    - a **property table** and/or a **table of values** such as IED rate or HFA strength (`.xlsx` or `.csv`), optional
    - or a saved **session** (`.ieegrev`)
-3. Review the contacts in the three views, tick properties per contact in the table on the right, switch the markers between *Properties* and *Values* above the views, then save a session or export a spreadsheet.
+3. With a T1 and contacts loaded, the file panel closes and the viewer focuses on the first visible contact in table order or the selection saved in your session. Use **Files & session** to reopen the panel. The **Export PowerPoint** button stays in the header.
+
+For a scan and a coordinate list, drop the T1 and a CSV or XLSX table together. The coordinates must already be in the T1 coordinate system in millimeters. iEEGreview does not align CT scans or detect contacts. Here is an example with fictional coordinates.
+
+```csv
+Name,X,Y,Z
+LA1,-12,-16,0
+LA2,-22,-16,0
+```
+
+You can use **Label** or **Contact** in place of **Name**, or supply separate **Electrode** and **Contact** columns. Use unique names and enter all three coordinates. The viewer rejects duplicate names and incomplete coordinates when creating contacts from a table.
 
 ## Input files
 
@@ -68,13 +78,15 @@ Every T1 is defaced when you load it, before it is shown or stored.
 ## Using the page
 
 **Views** (tabs above the images)
-- *3D electrodes:* drag to rotate, scroll to zoom, click a contact to select it. Depth electrodes are drawn with a shaft line. *Rotate left/right* turns the view by 30 degrees, *Tilt* raises or lowers the viewpoint, *Roll* turns the image around the axis you are looking along (30 degrees per click; Shift+drag does the same), and *Preset view* jumps to the left side, right side, front, back, top or bottom. The letters in the lower-left corner (R, L, A, P, S, I = right, left, anterior, posterior, superior, inferior) show the current orientation; the view starts from the left side.
+- Choose a contact by name above the images or use the arrows to step through the current electrode in contact number order. The coordinates follow the crosshair in millimeters. After moving it, choose **Recenter** to return to the selected contact. **View controls** opens brightness and contrast settings and the controls for the 3D view.
+- With a T1 loaded, three linked close-ups beside the 3D view show the axial, coronal and sagittal planes through the crosshair. Click a marker in any close-up or T1 plane to select it across views. Shift-click to position the crosshair freely, even over a marker.
+- *3D electrodes:* drag to rotate, scroll to zoom, click a contact to select it. Depth electrodes are drawn with a shaft line. *Rotate left/right* turns the view by 30 degrees, *Tilt* raises or lowers the viewpoint, *Roll* turns the image around the axis you are looking along (30 degrees per click; Shift+drag does the same), and *Preset view* jumps to the left side, right side, front, back, top or bottom. The letters in the lower-left corner (R, L, A, P, S, I = right, left, anterior, posterior, superior, inferior) show the current orientation. The initial view looks down from the front left. A green ring and a name label identify the selected contact.
 - *T1 slices in the 3D view:* **T1 slices** is ticked automatically whenever a T1 is loaded (untick it to hide them). It shows axial, coronal and sagittal slices together with the electrodes. Each slice has a show/hide box and a slider; the position is in the T1's millimetre coordinates. Contacts and shafts behind a visible slice are faded but can still be clicked; contacts within 1.5 mm of a slice count as on it. The slices share their position with the *T1 planes* crosshair, so selecting a contact moves the slices through it. Dark air around the head is transparent so it does not cover the other slices (this follows the *T1 brightness/contrast* setting). Switching the slices on changes the zoom to fit the T1. The slices show the defaced T1, as the T1 planes do.
 - *Electrode names in 3D* is below the slice rows and is on by default.
 - *T1 brightness/contrast:* two sliders under the view buttons (low and high end of the grey scale), shown when a T1 is loaded. They apply to all views and the exports.
 - *Selected contact:* its edge turns green and thicker (15% of the marker's diameter, at least about 1 pixel). The green edge is drawn inside the marker, so the marker keeps its size and the T1 around it stays visible.
 - *T1 planes:* axial, coronal and sagittal slices. Click to move the crosshair, scroll to change slice, Ctrl + scroll (Cmd on a Mac) to zoom. Contacts near the slice are drawn fully, nearby ones faintly. Display is radiological (R on the left) by default; this can be changed under *Display*.
-- *Along electrode:* for the selected depth electrode, two slices that contain the electrode axis and one slice across it at the selected contact. Use *Previous/Next contact* to walk along the electrode. The axis is a straight-line fit through the contacts; the deviation is shown. Scroll over a slice to move it in 1 mm steps (selecting a contact puts the slices back), and Ctrl + scroll to zoom.
+- *Along electrode:* for the selected depth electrode, two slices that contain the electrode axis and one slice across it at the selected contact. Use the arrows to walk along the electrode. The axis is a straight-line fit through the contacts; the deviation is shown. Scroll over a slice to move it in 1 mm steps (selecting a contact puts the slices back), and Ctrl + scroll to zoom.
 - *Zoom in both slice views:* up to 12 times, around the pointer. The three slices of a view zoom together, and selecting a contact centres the zoomed view on it. *T1 planes* zooms out to the whole image; *Along electrode* starts close to the electrode and also zooms out to the whole head (5 times wider).
 
 **Electrode table (right side)**
@@ -115,10 +127,10 @@ Every T1 is defaced when you load it, before it is shown or stored.
 - **Save in browser:** keeps a session in this browser (IndexedDB, defaced T1 only), listed under *Saved browser sessions* with its name. Changing the name later does not rename sessions already saved.
 - **Export iEEGrev.xlsx:** one row per contact with all properties, then one column per value (blank where a contact has none). It can be imported again: the value columns become values again.
 - **The PowerPoint and PNG exports** show the properties, as before: not the values and not the brain surface, whichever mode is shown on the page.
-- **Export T1 planes PowerPoint:** a 16:9 deck (`<session name>_T1.pptx`, or `iEEGrev_T1.pptx`) of all electrodes, including hidden ones. Needs a T1 and contacts. It can take a minute and some tens of MB for many contacts.
+- **Export PowerPoint** creates a 16:9 deck (`<session name>_T1.pptx`, or `iEEGrev_T1.pptx`) of all electrodes, including hidden ones. Both PowerPoint and PNG exports require a defaced T1 and contacts. Large sessions may take a minute to export.
   - *Legend:* the marker of every shown tick-box property, and grey for none. Text columns are left out.
   - *Contact locations:* if there is a text column called Location (any capitalisation), one slide with a table of all locations: electrodes in rows, contact numbers in columns, black where an electrode has no contact with that number.
-  - *One slide per electrode:* the deepest contact (lowest number) on the left, the most superficial (highest number) on the right. Each is a 2×2 grid: axial, coronal and sagittal close-ups centred on the contact, and a 3D view from the lateral, anterior and superior side (45 degrees forward and 45 degrees up, from the left for a left-hemisphere electrode and from the right for a right one) (side from the electrode's position relative to the T1 centre).
+  - *One slide per electrode:* the lowest-numbered contact on the left and the highest-numbered contact on the right, each labeled by name. A single contact appears in the center. Each grid shows four images including axial, coronal and sagittal close-ups centred on the contact, and a 3D view from the lateral, anterior and superior side (45 degrees forward and 45 degrees up, from the left for a left-hemisphere electrode and from the right for a right one) (side from the electrode's position relative to the T1 centre).
   - *One slide per contact:* the same 2×2 grid, titled with the contact name and its Location if there is one, with the contact's property values beside it (nothing when it has none).
   - *One slide per depth electrode:* the three *Along electrode* pictures, titled "T1 planes along the electrode shaft", with the cross-section at the deepest contact.
   - The close-ups use the current *T1 planes* zoom (a 60 mm frame if it is not zoomed in), brightness/contrast and orientation. The *Along electrode* pictures use that view's zoom; the 3D views use the current 3D zoom, T1 slices and name settings. Your view and selection are put back afterwards.
