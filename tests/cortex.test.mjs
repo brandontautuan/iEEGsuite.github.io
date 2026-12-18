@@ -144,6 +144,13 @@ test("schematic lead bands follow the specified count and the closest shaft wins
   frame.depth.fill(20);
   assert.deepEqual(draw([wire, near], 5, 1), image.data);
   assert.ok(frame.depth.every(z => z === 20) && image.data.every(c => c === 255));
+  // At zero cortical opacity, a deeply buried shaft should render exactly
+  // like the same wire in free space, including every contact.
+  const banded = { ...wire, contactCount: 8 };
+  const revealed = draw([banded], 5, 0);
+  assert.equal(bands(revealed, 210), 8);
+  frame.depth.fill(-Infinity);
+  assert.deepEqual(revealed, draw([banded]));
 });
 
 test("rotating the left lateral view hides only endpoints blocked by its visible surface", async t => {

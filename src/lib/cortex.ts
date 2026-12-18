@@ -291,7 +291,8 @@ export class Cortex {
       .map(w => projectWire(w, p => projectXYZ(p, tile, frame, view))) ?? [];
     // Keep the mesh image pristine for repeat draws and the fixed wire slides.
     const image = this.composite(frame, this.wires, paths, view?.zoom, standard ? undefined : this.selectedWire);
-    paintGuides(frame, tile, image, this.wires ? 0.21 : 0.43, view);
+    const guideOpacity = 0.43 * (this.wires?.opacity ?? 1);
+    if (guideOpacity > 0) paintGuides(frame, tile, image, guideOpacity, view);
     ctx.putImageData(image, x, y);
   }
 

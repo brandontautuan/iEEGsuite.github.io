@@ -56,8 +56,9 @@
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
-.brain-opacity input { width: 84px; accent-color: var(--accent); }
-.brain-opacity span { min-width: 35px; color: var(--muted); }
+.brain-opacity input { width: clamp(120px, 18cqw, 200px); margin: 0; accent-color: var(--accent); cursor: pointer; }
+.brain-opacity span { min-width: 35px; color: var(--muted); text-align: right; }
+.planner-edit:has(.draft-tools) .brain-opacity input { width: 84px; }
 .planner-output { flex: 1 1 auto; justify-content: space-between; }
 .export-tools { gap: 8px 14px; }
 .export-angles {
@@ -86,7 +87,7 @@
   .draft-tools { gap: 5px; }
   .planner-toolbar { padding-inline: 14px; }
   .draft-tools span { display: none; }
-  .brain-opacity input { width: 62px; }
+  .planner-edit:has(.draft-tools) .brain-opacity input { width: 62px; }
 }
 @container planner (max-width: 660px) {
   .planner-toolbar { padding-inline: 10px; }

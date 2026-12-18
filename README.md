@@ -15,7 +15,7 @@ The welcome page has one section per tool: start new, restore or discard the pre
 
 ![Two simulated electrodes and a sketched area on a translucent reference brain](docs/examples/ieegmap-3d.png)
 
-To try this example, run `npm ci` and `npm run dev` in this checkout. Open the local URL and import [the synthetic plan](docs/examples/LFPS-LFPM.ieegmap) in iEEGmap. Choose **Show wires**, click a brain to enlarge it, drag to rotate and scroll to zoom. Choose **Current angle** to put that view first in a PDF or PowerPoint. The example uses a reference brain and illustrative paths.
+To try this example, run `npm ci` and `npm run dev` in this checkout. Open the local URL and import [the synthetic plan](docs/examples/LFPS-LFPM.ieegmap) in iEEGmap. Drag **Brain opacity** left to reveal the wires, click a brain to enlarge it, drag to rotate and scroll to zoom. Choose **Current angle** to put that view first in a PDF or PowerPoint. The example uses a reference brain and illustrative paths.
 
 ## Privacy
 Everything runs in your browser; plans, T1 images and results are never uploaded. Sessions are kept in this browser (IndexedDB) until you discard them or clear the site data. Fonts and libraries are bundled, so the pages make no third-party requests. iEEGreview scrubs identifying T1 header fields and file names and removes the face from the T1 on load; see its guide for limits (defacing is not a guarantee of anonymity).

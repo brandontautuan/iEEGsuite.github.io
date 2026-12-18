@@ -125,6 +125,56 @@ async function app(t) {
   };
 }
 
+test("dragging brain opacity reveals the shafts without moving electrodes or leaving floating guides", async t => {
+  const { page, add, click, save, download } = await app(t);
+  await page.setViewportSize({ width: 1080, height: 768 });
+  const slider = page.getByRole("slider", { name: "Brain opacity" });
+  const toggle = page.getByRole("button", { name: "Show wires" });
+  assert.equal(await slider.inputValue(), "100");
+  await add(["LFPS", "LFPM"]);
+  const original = (await save()).electrodes;
+  const overview = page.locator("[data-overview]");
+  const box = await overview.boundingBox();
+  const track = await slider.boundingBox();
+  const y = track.y + track.height / 2;
+  await page.mouse.move(track.x + track.width - 7, y);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width * .32, y, { steps: 8 });
+  await page.mouse.up();
+  const partial = await slider.inputValue();
+  assert.ok(+partial > 15 && +partial < 45);
+  assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await overview.boundingBox(), box);
+  await click("Show wires");
+  assert.equal(await slider.inputValue(), "100");
+  await click("Show wires");
+  assert.equal(await slider.inputValue(), partial);
+  await slider.press("Home");
+  assert.equal(await slider.inputValue(), "0");
+  const counts = await overview.locator("canvas").evaluate(c => {
+    const ctx = c.getContext("2d");
+    return [0, 1, 2, 3].map(tile => {
+      const pixels = ctx.getImageData((tile % 2)*c.width/2, (tile >> 1)*c.height/2, c.width/2, c.height/2).data;
+      return pixels.reduce((n, v) => n + (v !== 255), 0);
+    });
+  });
+  // Both empty right views must be white. Each left view still has two wires.
+  assert.ok(counts[0] > 100 && counts[2] > 100);
+  assert.equal(counts[1] + counts[3], 0);
+  assert.equal(await overview.locator("[data-target]").count(), 4);
+  await page.mouse.click(box.x + box.width * .18, box.y + box.height * .22);
+  await click("Zoom in");
+  await click("Current angle");
+  const png = async () => hash(await download("Export PNG"));
+  const wiresOnly = await png();
+  await slider.press("End");
+  assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+  assert.notEqual(await png(), wiresOnly);
+  await slider.press("Home");
+  assert.equal(await png(), wiresOnly);
+  assert.deepEqual((await save()).electrodes, original);
+});
+
 test("fixed cameras export the same paths while rotating, zooming and after reimport", async t => {
   const { page, add, click, ready, download, deck, save } = await app(t);
   const names = ["LFMI", "LTAM", "RAI", "RTMM"];
@@ -950,7 +1000,8 @@ test("restoring a notes-only case, then discarding, resets drafts, search and ca
   await page.getByPlaceholder("Label text").waitFor({ state: "hidden" });
   await ready();
   assert.equal(await search.inputValue(), "");
-  assert.equal(await page.getByRole("slider", { name: "Brain opacity" }).count(), 0);
+  assert.equal(await page.getByRole("slider", { name: "Brain opacity" }).inputValue(), "100");
+  assert.equal(await page.getByRole("button", { name: "Show wires" }).getAttribute("aria-pressed"), "false");
   assert.equal(await page.locator(".brain-controls").count(), 0);
   await page.mouse.click(x + width/4, y + height/4);
   const fresh = await save();
@@ -1088,6 +1139,7 @@ test("both manual orientations respect the selected side, including after switch
     if (name === "3D") await ready();
     else assert.equal(await page.locator("[data-overview] canvas").count(), 0);
     assert.equal(await page.getByRole("button", { name: "Current angle" }).count(), name === "3D" ? 1 : 0);
+    assert.equal(await page.getByRole("slider", { name: "Brain opacity" }).count(), name === "3D" ? 1 : 0);
     assert.deepEqual((await save()).electrodes, electrodes);
   }
   assert.deepEqual((await deck()).slice(3,6), axes);

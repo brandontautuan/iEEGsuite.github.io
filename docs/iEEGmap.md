@@ -199,8 +199,13 @@ return to standard exports. Reopening a plan resets the cameras and this option.
 
 ### See depth wires and export multiple angles
 
-Select **Show wires** in 3D, then adjust **Brain opacity**. Lower values reveal more
-of each wire. A dot marks the entry and an X marks the target. Drag the original
+In 3D, drag **Brain opacity** left to reveal the wires. At **0%** the cortical
+surface and red guides disappear. At **100%** the solid brain and dashed paths
+return. **Show wires** switches between the solid view and the last translucent
+setting (initially 45%). The slider affects the overview, enlarged view and exports.
+Rotate the brain to see a wire from the side if its ends appear to overlap.
+
+A dot marks the entry and an X marks the target. Drag the original
 markers to adjust them. The other end appears in the same view for reference.
 
 If the brain fails to load, **Retry 3D** keeps the current plan open. You can still

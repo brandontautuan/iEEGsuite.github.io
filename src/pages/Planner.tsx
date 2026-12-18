@@ -112,7 +112,8 @@ export default function Planner() {
   const [busy, setBusy] = useState<string | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
   const [showWires, setShowWires] = useState(false);
-  const [opacity, setOpacity] = useState(45);
+  const [wireOpacity, setWireOpacity] = useState(45);
+  const opacity = showWires ? wireOpacity : 100;
   const [surfaceReady, setSurfaceReady] = useState(false);
   const [exportCurrent, setExportCurrent] = useState(false);
   const waitingFor3D = figure === "3d" && !surfaceReady;
@@ -243,11 +244,17 @@ export default function Planner() {
                 <span>Click the canvas to place</span>
               </div>
             )}
-            {figure === "3d" && showWires && (
-              <label className="brain-opacity">
+            {figure === "3d" && (
+              <label className="brain-opacity" title="Lower the surface opacity to reveal the full electrode paths. At 0% the cortex and red guides disappear.">
                 Brain opacity
-                <input type="range" min="10" max="100" step="5" value={opacity} aria-label="Brain opacity"
-                  onChange={e => setOpacity(Number(e.target.value))} />
+                <input type="range" min="0" max="100" step="5" value={opacity} disabled={waitingFor3D}
+                  aria-label="Brain opacity" aria-valuetext={`${opacity}%`}
+                  onChange={e => {
+                    const value = e.currentTarget.valueAsNumber;
+                    // Return to the solid view without losing the Show wires preset.
+                    if (value < 100) setWireOpacity(value);
+                    setShowWires(value < 100);
+                  }} />
                 <span>{opacity}%</span>
               </label>
             )}
