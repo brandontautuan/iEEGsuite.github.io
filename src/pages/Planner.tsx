@@ -8,6 +8,7 @@ import { exportWorkspacePptx } from "../lib/export/pptx";
 import { saveIeegmapFile } from "../lib/export/ieegmap";
 import { REF_W } from "../lib/constants";
 import { FIGURES } from "../lib/figures";
+import type { Cortex } from "../lib/cortex";
 import FigureSegmented from "../components/FigureSegmented";
 import { useCanvasHeight } from "../lib/useFigure";
 import type { FigureId } from "../types";
@@ -114,9 +115,9 @@ export default function Planner() {
   const [showWires, setShowWires] = useState(false);
   const [wireOpacity, setWireOpacity] = useState(45);
   const opacity = showWires ? wireOpacity : 100;
-  const [surfaceReady, setSurfaceReady] = useState(false);
+  const [surface, setSurface] = useState<Cortex | null>(null);
   const [exportCurrent, setExportCurrent] = useState(false);
-  const waitingFor3D = figure === "3d" && !surfaceReady;
+  const waitingFor3D = figure === "3d" && !surface;
   const exportDisabled = busy !== null || waitingFor3D;
   const [panelWidth, setPanelWidth] = useState(340);
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -312,7 +313,7 @@ export default function Planner() {
         <div className="scroll" style={{ flex: 1, padding: 20, minHeight: 0 }}>
           <div style={{ background: "#fff", margin: "0 auto", width: "100%", maxWidth: 980 }}>
             <BrainCanvas ref={brainRef} opacity={showWires ? opacity / 100 : null}
-              exportCurrent={exportCurrent} onReadyChange={setSurfaceReady} />
+              exportCurrent={exportCurrent} onReadyChange={setSurface} />
           </div>
         </div>
       </div>
@@ -336,7 +337,12 @@ export default function Planner() {
         }}
       />
       <div style={{ width: panelWidth, flexShrink: 0, borderLeft: "1px solid var(--line)", background: "var(--surface)" }}>
-        <ElectrodePanel />
+        <ElectrodePanel surface={figure === "3d" ? surface : null}
+          revealWires={() => setShowWires(true)}
+          onMarkerAdded={() => {
+            brainRef.current?.leaveFocus();
+            setShowWires(true);
+          }} />
       </div>
     </div>
   );

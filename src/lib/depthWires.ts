@@ -1,4 +1,5 @@
 import type { Electrode, Point } from "../types";
+import type { Cortex } from "./cortex";
 
 // One lateral camera coordinate system per hemisphere. These coordinates are
 // derived from the reference mesh, never from a patient's scan.
@@ -18,6 +19,30 @@ export type WireView = { paths: Wire[]; skipped: string[]; opacity: number };
 export type WireImage = { data: string; paths: Wire[] };
 export type WireImages = { front: WireImage; left: WireImage; right: WireImage; top: WireImage };
 export type WireExport = { view: WireView; images: (paths: Wire[]) => WireImages };
+
+// A general marker has no implied anatomy. Start partway along an oblique
+// line across the model, with both editable handles in the lateral view.
+export function generalMarker(brain: Cortex, side: "L" | "R", electrodes: Electrode[]) {
+  const mirror = (x: number) => side === "R" ? 1 - x : x;
+  const occupied = electrodes.flatMap(e => e.type === "grid" ? [] :
+    [e.type === "lateral-medial" ? e.entry : e.lateralStart]);
+  let fallback: { entry: Point; target: Point } | undefined;
+  for (const x of [0.22, 0.31, 0.15, 0.265, 0.35, 0.185]) {
+    for (const y of [0.22, 0.3, 0.15, 0.36]) {
+      const entry = { x: mirror(x), y };
+      const used = occupied.some(p => Math.hypot(p.x - entry.x, p.y - entry.y) < 0.03);
+      if (used && fallback) continue;
+      const start = brain.locate(entry);
+      const end = brain.locate({ x: mirror(x + (x > 0.25 ? -0.07 : 0.07)), y: y + 0.545 });
+      if (!start || !end) continue;
+      const axis = brain.wireLength({ entry: start, target: end, targetTile: side === "L" ? 0 : 1 });
+      const points = { entry, target: axis.at(axis.value * 0.55) };
+      if (!used) return points;
+      fallback ??= points;
+    }
+  }
+  return fallback;
+}
 
 export function wireCaption(paths: Wire[]) {
   return paths.some(p => p.contactCount)

@@ -125,6 +125,82 @@ async function app(t) {
   };
 }
 
+test("general markers shorten and extend in 3D and keep the edited tip through export and import", async t => {
+  const { page, click, save, importPlan, download, deck } = await app(t);
+  await page.setViewportSize({ width: 1080, height: 768 });
+  const marker = async () => {
+    await click("+ Add Electrode");
+    await click("General marker");
+  };
+  await marker();
+  const name = page.getByLabel("Marker name", { exact: true });
+  assert.equal(await name.inputValue(), "L1");
+  await click("Add marker");
+  const length = page.getByRole("slider", { name: "Model length for L1", exact: true });
+  const initial = await length.inputValue();
+  const first = (await save()).electrodes[0];
+  assert.equal(first.targetName, "");
+  assert.equal(await page.getByRole("button", { name: "Show wires" }).getAttribute("aria-pressed"), "true");
+  const r = await length.boundingBox();
+  const move = x => page.mouse.move(r.x + x*r.width, r.y + r.height/2, { steps: 6 });
+  await move(.55);
+  await page.mouse.down();
+  await move(.3);
+  await page.mouse.up();
+  const short = await length.inputValue();
+  assert.ok(+short < +initial);
+  await click("↶ Undo");
+  assert.equal(await length.inputValue(), initial);
+  await click("↷ Redo");
+  assert.equal(await length.inputValue(), short);
+  await length.fill("48");
+  const edited = await save();
+  assert.equal(await length.inputValue(), "48");
+  assert.deepEqual(edited.electrodes[0].entry, first.entry);
+  assert.notDeepEqual(edited.electrodes[0].target, first.target);
+  await click("Current angle");
+  const png = hash(await download("Export PNG"));
+  assert.deepEqual((await deck())[0].images, [png]);
+  await importPlan(edited);
+  await click("Options for L1");
+  assert.equal(await length.inputValue(), "48");
+  assert.deepEqual((await save()).electrodes, edited.electrodes);
+  await marker();
+  assert.equal(await name.inputValue(), "L2");
+  await page.getByLabel("Side", { exact: true }).selectOption("R");
+  assert.equal(await name.inputValue(), "R1");
+  await name.fill("l1");
+  assert.ok(await page.getByRole("button", { name: "Add marker" }).isDisabled());
+  await name.fill("Rtest");
+  await click("Add marker");
+  const other = (await save()).electrodes[1];
+  assert.equal(other.name, "RTEST");
+  assert.ok(other.entry.x > .5 && other.target.x > .5);
+});
+
+test("length changes keep both types of library entry fixed and survive reload", async t => {
+  const { page, add, click, save, ready } = await app(t);
+  await add(["LTAM", "LFOA"]);
+  const original = await save();
+  for (const e of original.electrodes) {
+    await click("Options for " + e.name);
+    const length = page.getByRole("slider", { name: "Model length for " + e.name });
+    const to = Math.round(Number(await length.inputValue()) * .6);
+    await length.fill(String(to));
+    assert.equal(await length.inputValue(), String(to));
+    await click("Options for " + e.name);
+  }
+  const edited = await save();
+  for (const [i,e] of edited.electrodes.entries()) {
+    const before = original.electrodes[i];
+    assert.deepEqual(e.entry ?? e.lateralStart, before.entry ?? before.lateralStart);
+    assert.ok(Number.isFinite((e.target ?? e.lateralEnd).depth));
+  }
+  await page.reload();
+  await ready();
+  assert.deepEqual((await save()).electrodes, edited.electrodes);
+});
+
 test("dragging brain opacity reveals the shafts without moving electrodes or leaving floating guides", async t => {
   const { page, add, click, save, download } = await app(t);
   await page.setViewportSize({ width: 1080, height: 768 });

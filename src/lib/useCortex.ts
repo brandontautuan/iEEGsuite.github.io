@@ -191,7 +191,7 @@ export function useCortex(enabled: boolean, electrodes: Electrode[], opacity: nu
     if (!view) setFocus(fitTile(drag.tile));
   }
   return {
-    canvas, detail, detailWrap, view, ready: !!brain, error, retry: () => setAttempt(n => n + 1),
+    canvas, detail, detailWrap, view, brain, ready: !!brain, error, retry: () => setAttempt(n => n + 1),
     cameras: brain?.angles.map((angle, tile) => cameraOrientation(tile, angle)),
     wires,
     wireExport: brain && wires ? {

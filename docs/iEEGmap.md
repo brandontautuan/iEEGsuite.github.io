@@ -32,16 +32,21 @@ Save .ieegmap** regularly and/or **Export PDF/PNG/PPTX** for anything you need t
 
 ### Add an electrode
 
-In the Planner, **+ Add Electrode** opens a dialog with five tabs. Escape closes
+In the Planner, **+ Add Electrode** opens the placement dialog. Escape closes
 the dialog without changing the selected electrode.
+
+In 3D, use **General marker** to start without an anatomical preset. Choose a side,
+keep the suggested name or type your own, then choose **Add marker**. The new wire
+appears in both views of that hemisphere. Drag its solid dot and X in the upper
+view to position it. You can edit the name, entry and target labels in its row.
 
 1. **Library** — browse the full anatomical library (see Nomenclature below), filter by
    target/entry/code, and check off one or more entries to place at once. Rows already in
    your plan are marked "Added" and cannot be selected again. Selections carry across
    searches. **Add Selected** places the whole set, and **Undo** removes it in one step.
 2. **By Name** — type a name (e.g. `LTAI`, `LTMI`, `LAI`) and the app places it
-   automatically: an exact match in the anatomical library places precisely with the
-   correct entry/target labels; otherwise the app falls back to parsing the name as a
+   automatically. A library match uses the preset positions and entry/target
+   labels. Otherwise the app falls back to parsing the name as a
    standard lateral‑medial or superior‑inferior code and places an approximate position
    from the region grid for you to verify.
 3. **Create** — build a name from dropdowns (side / lobe / A‑M‑P / S‑M‑I, or side / A‑P /
@@ -198,6 +203,16 @@ Files created with this option have `_current` in their names. Select **Standard
 return to standard exports. Reopening a plan resets the cameras and this option.
 
 ### See depth wires and export multiple angles
+
+Select a marker or open **⋮** beside a depth electrode to adjust **Model length**.
+Drag left to shorten the wire or right to extend it. The entry stays fixed and the
+X moves along the wire. The slider uses the available space in the reference
+model, so some presets already start at their longest position. Dragging an
+interior X directly changes its direction at the current viewing depth.
+
+Lengths are approximate straight-line distances on the template in millimeters.
+They do not measure an implant in a patient. Changing length leaves the target
+label as entered. It does not confirm which structure the X reaches.
 
 In 3D, drag **Brain opacity** left to reveal the wires. At **0%** the cortical
 surface and red guides disappear. At **100%** the solid brain and dashed paths

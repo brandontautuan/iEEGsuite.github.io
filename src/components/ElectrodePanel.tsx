@@ -9,13 +9,19 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useStore } from "../store/useStore";
+import type { Cortex } from "../lib/cortex";
+import { generalMarker } from "../lib/depthWires";
 import ElectrodeRow from "./ElectrodeRow";
 import AddElectrodeDialog from "./AddElectrodeDialog";
 import SketchPanel from "./SketchPanel";
 import TextPanel from "./TextPanel";
 import "../styles/electrode-panel.css";
 
-export default function ElectrodePanel() {
+export default function ElectrodePanel({ surface, revealWires, onMarkerAdded }: {
+  surface: Cortex | null;
+  revealWires: () => void;
+  onMarkerAdded: () => void;
+}) {
   const electrodes = useStore((s) => s.electrodes);
   const searchQuery = useStore((s) => s.searchQuery);
   const setSearchQuery = useStore((s) => s.setSearchQuery);
@@ -25,6 +31,19 @@ export default function ElectrodePanel() {
   const removeElectrode = useStore((s) => s.removeElectrode);
   const [showAdd, setShowAdd] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+
+  const addMarker = (side: "L" | "R", name: string) => {
+    if (!surface) return;
+    const points = generalMarker(surface, side, electrodes);
+    if (!points) return;
+    const store = useStore.getState();
+    store.setDrawMode(false);
+    store.setTextMode(false);
+    setSearchQuery("");
+    const marker = store.addLateralMedial({ name, ...points });
+    store.setSelected(marker.id);
+    onMarkerAdded();
+  };
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
 
@@ -223,6 +242,8 @@ export default function ElectrodePanel() {
               <ElectrodeRow
                 key={e.id}
                 electrode={e}
+                surface={surface}
+                revealWires={revealWires}
                 checked={checkedIds.has(e.id)}
                 onToggleChecked={() => toggleChecked(e.id)}
               />
@@ -233,7 +254,7 @@ export default function ElectrodePanel() {
         <TextPanel />
       </div>
 
-      {showAdd && <AddElectrodeDialog onClose={() => setShowAdd(false)} />}
+      {showAdd && <AddElectrodeDialog onClose={() => setShowAdd(false)} onAddMarker={surface ? addMarker : undefined} />}
     </div>
   );
 }

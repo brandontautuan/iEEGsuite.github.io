@@ -5,7 +5,7 @@ import type { Electrode, FreehandSketch, GridElectrode, Point, TextAnnotation } 
 import { REF_W } from "../lib/constants";
 import { figureImageUrl } from "../lib/figures";
 import { useCanvasHeight } from "../lib/useFigure";
-import { cameraOrientation, W, H } from "../lib/cortex";
+import { cameraOrientation, W, H, type Cortex } from "../lib/cortex";
 import type { WireExport } from "../lib/depthWires";
 import { captureBrain, captureFlatFigure, type CapturedView } from "../lib/export/capture";
 import { constrainPoint, MAX_ZOOM, toPlan, viewport, type Focus } from "../lib/brainViewport";
@@ -28,7 +28,7 @@ import {
 } from "../lib/grid";
 
 type DragTarget =
-  | { kind: "point"; electrodeId: string; field: "entry" | "target" | "lateralStart" | "lateralEnd" }
+  | { kind: "point"; electrodeId: string; field: "entry" | "target" | "lateralStart" | "lateralEnd"; interior?: Point }
   /** Body drag: `grab` is the pointer's offset from the array center, in REF pixels. */
   | { kind: "grid-move"; electrodeId: string; grab: PixelPoint }
   | { kind: "grid-resize"; electrodeId: string; corner: number }
@@ -53,7 +53,7 @@ export interface BrainView {
   };
 }
 
-type CanvasProps = { opacity: number | null; exportCurrent: boolean; onReadyChange: (ready: boolean) => void };
+type CanvasProps = { opacity: number | null; exportCurrent: boolean; onReadyChange: (brain: Cortex | null) => void };
 const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ opacity, exportCurrent, onReadyChange }, ref) {
   const electrodes = useStore((s) => s.electrodes);
   const sketches = useStore((s) => s.sketches);
@@ -92,7 +92,7 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
     return () => observer.disconnect();
   }, []);
   const cortex = useCortex(figure === "3d", electrodes, opacity, selectedId);
-  useLayoutEffect(() => onReadyChange(cortex.ready), [cortex.ready, onReadyChange]);
+  useLayoutEffect(() => onReadyChange(cortex.brain), [cortex.brain, onReadyChange]);
   const { project, pick, view, wires } = cortex;
   const cameras = cortex.cameras ?? standardCameras;
   // The SVG and editable PowerPoint shapes must use the same camera projection.
@@ -146,7 +146,9 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
       // An entry and its target can belong to different views. Never move
       // a hidden endpoint onto the visible surface with an arrow key.
       if (view && (p.x < x || p.x >= x + size || p.y < y || p.y >= y + size)) return point;
-      return pick(constrainPoint(view, { x: p.x + dx * size, y: p.y + dy * size }));
+      const cursor = constrainPoint(view, { x: p.x + dx * size, y: p.y + dy * size });
+      if (selectedId && cortex.brain?.isInterior(point)) return cortex.brain.dragInterior(point, cursor) ?? point;
+      return pick(cursor);
     },
     snapshot: () => ({
       background: cortex.standardCanvas()?.toDataURL(),
@@ -193,7 +195,9 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
       movedRef.current = true;
 
       if (target.kind === "point") {
-        const point = pick(clientToNormalized(e.clientX, e.clientY));
+        const cursor = clientToNormalized(e.clientX, e.clientY);
+        const point = target.interior ? cortex.brain?.dragInterior(target.interior, cursor) : pick(cursor);
+        if (!point) return;
         updateElectrode(target.electrodeId, { [target.field]: point } as unknown as Partial<Electrode>);
         return;
       }
@@ -238,7 +242,7 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
       // grid-rotate: Shift snaps to 15-degree increments.
       updateElectrode(grid.id, { rotation: rotationFromPointer(grid, p, REF_H, e.shiftKey) } as Partial<Electrode>);
     },
-    [clientToNormalized, clientToPixels, updateElectrode, updateText, REF_H, pick, project, view]
+    [clientToNormalized, clientToPixels, updateElectrode, updateText, REF_H, pick, project, view, cortex.brain]
   );
 
   const startDrag = (e: React.PointerEvent, target: DragTarget) => {
@@ -247,6 +251,15 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
     (e.target as Element).setPointerCapture(e.pointerId);
     movedRef.current = false;
     dragStart.current = { x: e.clientX, y: e.clientY };
+    // A shortened tip lives inside the brain. Keep its depth during a free
+    // drag instead of snapping it back to the first visible surface.
+    if (target.kind === "point" && wires && (target.field === "target" || target.field === "lateralEnd")) {
+      const electrode = electrodes.find(e => e.id === target.electrodeId);
+      if (electrode && electrode.type !== "grid") {
+        const tip = electrode.type === "lateral-medial" ? electrode.target : electrode.lateralEnd;
+        if (cortex.brain?.isInterior(tip)) target.interior = tip;
+      }
+    }
     dragRef.current = target;
     beginHistoryBatch();
     if (target.kind === "text-move") {

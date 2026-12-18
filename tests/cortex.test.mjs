@@ -103,6 +103,65 @@ test("each library lead stays attached to its original handles in independently 
   });
 });
 
+test("wire lengths round-trip along the original axis across both hemispheres and folded surfaces", async t => {
+  const { cortex, quadrant, wires: { resolveWires } } = await setup(t);
+  const electrodes = await libraryElectrodes();
+  for (const right of [false, true]) {
+    const name = right ? "R1" : "L1";
+    electrodes.push({ name, id: name, type: "lateral-medial",
+      entry: { x: right ? .78 : .22, y: .22 }, target: { x: right ? .71 : .29, y: .765 } });
+  }
+  const { paths, skipped } = resolveWires(electrodes, .45, cortex.locate);
+  assert.deepEqual(skipped, []);
+  const distance = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
+  for (const wire of paths) {
+    const { entry, target, targetTile, name } = wire;
+    const axis = cortex.wireLength(wire);
+    assert.ok(axis.min > 0 && axis.min <= axis.value && axis.value <= axis.max, name);
+    const stored = axis.at(axis.value * .55);
+    assert.equal(quadrant(stored), targetTile, name);
+    const shortened = cortex.locate(JSON.parse(JSON.stringify(stored)));
+    assert.ok(shortened && distance(entry, shortened) < axis.value, name);
+    assert.ok(Math.abs(distance(entry, shortened) + distance(shortened, target) - axis.value) < 1e-8, name);
+    const restored = cortex.wireLength({ entry, target: shortened, targetTile });
+    assert.ok(distance(cortex.locate(restored.at(axis.value)), target) < 1e-8, name);
+    assert.equal(restored.max, axis.max, name);
+    for (const length of [-Infinity, NaN, Infinity]) {
+      const end = cortex.locate(restored.at(length));
+      const expected = length < 0 ? restored.min : length > 0 ? restored.max : restored.value;
+      assert.ok(end && Math.abs(distance(entry, end) - expected) < 1e-8, name);
+    }
+  }
+});
+
+test("interior tips follow the cursor at constant depth in a rotated view", async t => {
+  const { cortex, ctx, quadrant, wires: { resolveWires } } = await setup(t);
+  const { paths } = resolveWires(await libraryElectrodes(), .3, cortex.locate);
+  for (const name of ["LFOA", "RFOA", "LFMI", "RTAM"]) {
+    const wire = paths.find(w => w.name === name);
+    const tile = wire.targetTile;
+    const axis = cortex.wireLength(wire);
+    const original = axis.at(axis.value / 2);
+    assert.equal(cortex.isInterior(original), true, wire.name);
+    assert.equal(cortex.isInterior(axis.at(axis.value)), false, wire.name);
+    const yaw = .65, pitch = -.32;
+    cortex.draw(ctx, tile, { yaw, pitch });
+    const p = cortex.project(original);
+    const cursor = { x: p.x + .005, y: p.y - .003 };
+    const dragged = cortex.dragInterior(original, cursor);
+    assert.equal(quadrant(dragged), tile);
+    const screen = cortex.project(dragged);
+    assert.ok(Math.hypot(screen.x-cursor.x, screen.y-cursor.y) < 1e-9);
+    const depth = point => {
+      const { x, y, z } = cortex.locate(point);
+      return Math.cos(pitch) * ((tile < 2 ? z : -z)*Math.cos(yaw) - x*Math.sin(yaw)) - y*Math.sin(pitch);
+    };
+    assert.ok(Math.abs(depth(dragged)-depth(original)) < 1e-8);
+    assert.equal(cortex.dragInterior(original, { x: 1-p.x, y: p.y }), undefined);
+    assert.equal(cortex.dragInterior(original, { x: tile % 2 ? .99 : .01, y: p.y }), undefined);
+  }
+});
+
 test("schematic lead bands follow the specified count and the closest shaft wins at crossings", async t => {
   const { wires: { compositeWires } } = await setup(t);
   const width = 420, height = 60;

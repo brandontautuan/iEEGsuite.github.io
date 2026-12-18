@@ -217,6 +217,8 @@ function fit(x: number, from: number, to: number) {
 // schematic library into that span, leaving room for a marker at the edges.
 // This is an invertible layout adjustment, not anatomical registration.
 const drawingWidth = 0.24, surfaceWidth = 0.175, drawingHeight = 0.235;
+// Bounds of the reference mesh in its unrotated camera, with raster padding.
+const extent = { x: 89, y: 66, z: 37 };
 function surfaceHeight(base: Frame, dx: number, dy: number) {
   const x = Math.floor(W/2 + dx * 2*W);
   if (Math.abs(dx) > surfaceWidth) return drawingHeight;
@@ -359,17 +361,79 @@ export class Cortex {
     return { q, cx, cy, dx, dy, x, y, z };
   }
 
+  // Invert the drawing fit in the original tile. The stored X can round
+  // across a column boundary, so resolve its column before fitting Y.
+  private encode(q: number, dx: number, dy: number, depth: number | null): Point {
+    const cx = q % 2 ? 0.75 : 0.25, cy = q < 2 ? 0.25 : 0.75;
+    const x = cx + fit(dx, surfaceWidth, drawingWidth);
+    const column = fit(x-cx, drawingWidth, surfaceWidth);
+    return { x, y: cy + fit(dy, surfaceHeight(this.neutral[q], column, dy), drawingHeight), depth };
+  }
+
   // Both medial drawings keep the lateral camera's X and Y convention.
   // Their depth alone runs in the opposite direction.
   locate = (p: Point): XYZ | null => {
     if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
     if (!(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) return null;
     const { q, x, y, z } = this.decode(p);
-    // The bundled mesh fits these bounds in each local camera, including
-    // half a raster pixel of padding. Reject impossible imported depths.
-    if (z === null || !Number.isFinite(z) || Math.abs(x) > 89 || Math.abs(y) > 66 || Math.abs(z) > 37) return null;
+    if (z === null || !Number.isFinite(z) || Math.abs(x) > extent.x || Math.abs(y) > extent.y || Math.abs(z) > extent.z) return null;
     return { x, y, z: q < 2 ? z : -z };
   };
+
+  // Distances are in the reference mesh's millimeters. Adjusting one end
+  // must keep the same 3D axis even when the lead is viewed end-on.
+  wireLength({ entry, target, targetTile: q }: Pick<Wire, "entry" | "target" | "targetTile">) {
+    const x = target.x-entry.x, y = target.y-entry.y, z = target.z-entry.z;
+    const value = Math.hypot(x, y, z);
+    const scale = this.neutral[q].scale;
+    const pointAt = (length: number) => {
+      const t = value ? length/value : 0;
+      return this.encode(q, (entry.x + x*t)*scale/(2*W), (entry.y + y*t)*scale/(2*H),
+        (q < 2 ? 1 : -1) * (entry.z + z*t));
+    };
+    // Folds can create gaps along a ray. Start at its exit from the model
+    // box and walk inward at subpixel intervals, preserving the full range
+    // of motion after shortening a lead and reopening the plan.
+    const exit = (start: number, delta: number, limit: number) =>
+      delta ? value * (Math.sign(delta)*limit-start)/delta : Infinity;
+    const far = Math.min(exit(entry.x, x, extent.x), exit(entry.y, y, extent.y), exit(entry.z, z, extent.z));
+    let min = value, max = value;
+    for (let d = 1; d < min; d++) if (this.locate(pointAt(d))) min = d;
+    for (let d = Math.floor(far*8)/8; Number.isFinite(d) && d > max; d -= 0.125) {
+      const t = d/value;
+      if (this.withinEnvelope(q, (entry.x + x*t)*scale/(2*W), (entry.y + y*t)*scale/(2*H),
+        (q < 2 ? 1 : -1)*(entry.z + z*t)) && this.locate(pointAt(d))) max = d;
+    }
+    const at = (length: number) => {
+      const requested = Number.isNaN(length) ? value : Math.max(min, Math.min(max, length));
+      const step = requested > value ? 1 : -1;
+      // Skip gaps in the requested direction so keyboard steps don't
+      // get stuck at the edge of a fold.
+      for (let d = requested; d >= min && d <= max; d += step) {
+        const p = pointAt(d);
+        if (this.locate(p)) return p;
+      }
+      return pointAt(step > 0 ? max : min);
+    };
+    return { value, min, max, at };
+  }
+
+  isInterior(p: Point) {
+    if (p.depth == null || !this.isOccluded(p, true)) return false;
+    const { q, dx, dy, z } = this.decode(p);
+    return z !== null && this.isOccluded(this.encode(q ^ 2, dx, dy, -z), true);
+  }
+
+  // The cursor is already in plan coordinates, including any zoom/pan.
+  // Invert the rotation at the original target's depth in the live camera.
+  dragInterior(original: Point, cursor: Point): Point | undefined {
+    const q = quadrant(original);
+    if (quadrant(cursor) !== q) return;
+    const xyz = this.locate(original);
+    if (!xyz) return;
+    const p = this.unproject(cursor, projectXYZ(xyz, q, this.frames[q]).z);
+    if (quadrant(p) === q && this.locate(p)) return p;
+  }
 
   projectStandard = (p: Point): Point => {
     const { cx, cy, dx, dy } = this.decode(p);
@@ -451,26 +515,23 @@ export class Cortex {
   // placed on a fold that wasn't visible in the initial view.
   pick = (p: Point, view?: Focus | null): Point => {
     const q = quadrant(p);
-    const base = this.neutral[q], frame = this.frames[q];
+    const frame = this.frames[q];
     const cx = q % 2 ? 0.75 : 0.25, cy = q < 2 ? 0.25 : 0.75;
-    const { m, scale } = frame;
-    const x = (p.x-cx)*2*W/scale, y = (p.y-cy)*2*H/scale;
     const z = view?.tile === q && view.zoom > 1
       ? sample(this.detailFor(view), p.x-cx, p.y-cy, view)
       : sample(frame, p.x-cx, p.y-cy);
-    const onSurface = Number.isFinite(z);
-    const dx = onSurface ? (m[0]*x + m[3]*y + m[6]*z)*base.scale/(2*W) : p.x-cx;
-    const dy = onSurface ? (m[4]*y + m[7]*z)*base.scale/(2*H) : p.y-cy;
-    // Use the same column as project() even if storing X rounds it across
-    // a pixel boundary or the edge of the fitted silhouette.
-    const storedX = cx + fit(dx, surfaceWidth, drawingWidth);
-    const storedDx = fit(storedX-cx, drawingWidth, surfaceWidth);
-    return {
-      x: storedX,
-      y: cy + fit(dy, surfaceHeight(base, storedDx, dy), drawingHeight),
-      depth: onSurface ? m[2]*x + m[5]*y + m[8]*z : null,
-    };
+    return Number.isFinite(z) ? this.unproject(p, z) : this.encode(q, p.x-cx, p.y-cy, null);
   };
+
+  private unproject(p: Point, z: number) {
+    const q = quadrant(p);
+    const cx = q % 2 ? 0.75 : 0.25, cy = q < 2 ? 0.25 : 0.75;
+    const { m, scale } = this.frames[q];
+    const x = (p.x-cx)*2*W/scale, y = (p.y-cy)*2*H/scale;
+    const base = this.neutral[q];
+    return this.encode(q, (m[0]*x + m[3]*y + m[6]*z)*base.scale/(2*W),
+      (m[4]*y + m[7]*z)*base.scale/(2*H), m[2]*x + m[5]*y + m[8]*z);
+  }
 }
 
 function projectXYZ(p: XYZ, tile: number, frame: Frame, view?: Focus, axis?: Axis): XYZ {

@@ -10,7 +10,8 @@ import {
   isNameTaken,
 } from "../lib/nomenclature";
 
-type Tab = "name" | "anatomy" | "library" | "manual" | "grid";
+type Tab = "name" | "anatomy" | "library" | "marker" | "manual" | "grid";
+type AddMarker = (side: "L" | "R", name: string) => void;
 
 /** Presets offered on the Grid/Strip tab: [label, rows, cols]. */
 const ARRAY_PRESETS: ReadonlyArray<{ label: string; rows: number; cols: number; strip: boolean }> = [
@@ -24,7 +25,7 @@ const ARRAY_PRESETS: ReadonlyArray<{ label: string; rows: number; cols: number; 
   { label: "8 x 8 grid", rows: 8, cols: 8, strip: false },
 ];
 
-export default function AddElectrodeDialog({ onClose }: { onClose: () => void }) {
+export default function AddElectrodeDialog({ onClose, onAddMarker }: { onClose: () => void; onAddMarker?: AddMarker }) {
   const [tab, setTab] = useState<Tab>("library");
   const modal = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -62,7 +63,7 @@ export default function AddElectrodeDialog({ onClose }: { onClose: () => void })
       <div
         className="card"
         style={{
-          width: tab === "library" ? 620 : tab === "grid" ? 520 : 480,
+          width: tab === "library" || onAddMarker ? 620 : tab === "grid" ? 520 : 480,
           maxWidth: "100%",
           maxHeight: "86vh",
           display: "flex",
@@ -77,10 +78,15 @@ export default function AddElectrodeDialog({ onClose }: { onClose: () => void })
             Close
           </button>
         </div>
-        <div style={{ display: "flex", gap: 4, padding: "10px 18px 0" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "10px 18px 0" }}>
           <TabButton active={tab === "library"} onClick={() => setTab("library")}>
             Library
           </TabButton>
+          {onAddMarker && (
+            <TabButton active={tab === "marker"} onClick={() => setTab("marker")}>
+              General marker
+            </TabButton>
+          )}
           <TabButton active={tab === "name"} onClick={() => setTab("name")}>
             By Name
           </TabButton>
@@ -96,6 +102,9 @@ export default function AddElectrodeDialog({ onClose }: { onClose: () => void })
         </div>
         <div className="scroll" style={{ padding: 18, flex: 1 }}>
           {tab === "library" && <LibraryTab onDone={onClose} />}
+          {tab === "marker" && onAddMarker && (
+            <MarkerTab onAdd={(side, name) => { onAddMarker(side, name); onClose(); }} />
+          )}
           {tab === "name" && <ByNameTab onDone={onClose} />}
           {tab === "manual" && <ManualTab onDone={onClose} />}
           {tab === "grid" && <GridStripTab onDone={onClose} />}
@@ -120,6 +129,57 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
     >
       {children}
     </button>
+  );
+}
+
+function MarkerTab({ onAdd }: { onAdd: AddMarker }) {
+  const electrodes = useStore((s) => s.electrodes);
+  const [side, setSide] = useState<"L" | "R">("L");
+  const [draft, setDraft] = useState<string | null>(null);
+  const suggested = useMemo(() => {
+    let i = 1;
+    while (isNameTaken(side + i, electrodes)) i++;
+    return side + i;
+  }, [side, electrodes]);
+  const name = draft ?? suggested;
+  const trimmed = name.trim();
+  const taken = isNameTaken(trimmed, electrodes);
+
+  return (
+    <form
+      style={{ display: "flex", flexDirection: "column", gap: 14 }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (trimmed && !taken) onAdd(side, trimmed);
+      }}
+    >
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+        <div className="field" style={{ width: 110 }}>
+          <label htmlFor="marker-side">Side</label>
+          <select id="marker-side" value={side} onChange={(e) => setSide(e.target.value as "L" | "R")}>
+            <option value="L">Left</option>
+            <option value="R">Right</option>
+          </select>
+        </div>
+        <div className="field" style={{ flex: "1 1 160px", minWidth: 0 }}>
+          <label htmlFor="marker-name">Marker name</label>
+          <input
+            id="marker-name"
+            className="mono"
+            autoFocus
+            value={name}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setDraft(e.target.value.toUpperCase())}
+            aria-invalid={taken}
+          />
+        </div>
+      </div>
+      {taken && <div role="alert" style={{ color: "var(--danger)", fontSize: 12.5 }}>That name is already in use.</div>}
+      <p style={{ margin: 0, fontSize: 13, color: "var(--muted)", lineHeight: 1.5 }}>
+        Drag the entry (●) and target (×) on the brain. Adjust the model length in the selected row.
+      </p>
+      <button type="submit" className="btn btn-primary" disabled={!trimmed || taken}>Add marker</button>
+    </form>
   );
 }
 

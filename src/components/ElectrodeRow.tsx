@@ -1,7 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useStore } from "../store/useStore";
+import type { Cortex } from "../lib/cortex";
+import { resolveWires } from "../lib/depthWires";
 import type { Electrode } from "../types";
 
 const GRIP = (
@@ -23,10 +25,14 @@ const cellInputStyle: React.CSSProperties = {
 
 export default function ElectrodeRow({
   electrode,
+  surface,
+  revealWires,
   checked,
   onToggleChecked,
 }: {
   electrode: Electrode;
+  surface: Cortex | null;
+  revealWires: () => void;
   checked: boolean;
   onToggleChecked: () => void;
 }) {
@@ -100,6 +106,7 @@ export default function ElectrodeRow({
         <input
           className="mono"
           aria-label="Electrode name"
+          onFocus={() => setSelected(electrode.id)}
           value={nameDraft}
           // Grid/strip names are commonly mixed case (LGridA), so only trajectory
           // electrodes get the uppercase nomenclature treatment.
@@ -163,12 +170,16 @@ export default function ElectrodeRow({
           }}
           aria-label={`Options for ${electrode.name}`}
           aria-expanded={moreOpen}
-          title="Visibility, notes and color"
+          title={is3D && !isGrid ? "Length, visibility, contacts, notes and color" : "Visibility, notes and color"}
           style={{ padding: 0, height: 26, fontSize: 18, color: electrode.notes ? "var(--accent)" : "var(--muted)" }}
         >
           &#8942;
         </button>
       </div>
+
+      {surface && !isGrid && electrode.showTarget !== false && (moreOpen || selectedId === electrode.id) && (
+        <LengthControl electrode={electrode} surface={surface} revealWires={revealWires} />
+      )}
 
       {!moreOpen && !isGrid && electrode.showTarget === false && (
         <div className="entry-only">
@@ -301,5 +312,60 @@ export default function ElectrodeRow({
         </div>
       )}
     </div>
+  );
+}
+
+function LengthControl({ electrode, surface, revealWires }: {
+  electrode: Exclude<Electrode, { type: "grid" }>;
+  surface: Cortex;
+  revealWires: () => void;
+}) {
+  const axis = useMemo(() => {
+    const [wire] = resolveWires([electrode], 1, surface.locate).paths;
+    return wire && surface.wireLength(wire);
+  }, [electrode, surface]);
+  const track = useRef<HTMLInputElement>(null);
+  const drag = useRef<typeof axis | null>(null);
+  const finish = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    useStore.getState().endHistoryBatch();
+  };
+  useEffect(() => {
+    track.current?.scrollIntoView({ block: "nearest" });
+    // Let the browser own the range thumb. Explicit pointer capture on the
+    // input interrupts native range dragging in WebKit.
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
+    return () => {
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+      finish();
+    };
+  }, []);
+  if (!axis) return null;
+  const value = Math.round(axis.value);
+  return (
+    <label className="wire-length" title="Move the × along the wire. Length is estimated on the reference brain.">
+      Model length
+      <input ref={track} type="range" aria-label={`Model length for ${electrode.name}`}
+        min={Math.round(axis.min)} max={Math.round(axis.max)} step="1"
+        value={value} aria-valuetext={`${value} model mm`}
+        onPointerDown={e => {
+          if (!e.isPrimary || e.button !== 0) return;
+          drag.current = axis;
+          useStore.getState().beginHistoryBatch();
+        }}
+        onBlur={finish}
+        onChange={e => {
+          const point = (drag.current ?? axis).at(e.currentTarget.valueAsNumber);
+          revealWires();
+          useStore.getState().updateElectrode(electrode.id,
+            electrode.type === "lateral-medial" ? { target: point } : { lateralEnd: point });
+        }} />
+      <span>{value} mm</span>
+    </label>
   );
 }
