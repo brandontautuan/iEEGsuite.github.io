@@ -11,7 +11,7 @@ import { captureBrain, captureFlatFigure, type CapturedView } from "../lib/expor
 import { constrainPoint, MAX_ZOOM, toPlan, viewport, type Focus } from "../lib/brainViewport";
 import { depthMarks, projectElectrode, referenceOpacity, useCortex, type ProjectedElectrode } from "../lib/useCortex";
 import { darkenHex } from "../lib/color";
-import { depthLabels } from "../lib/depthLabels";
+import { depthLabels, separateDepthMarks } from "../lib/depthLabels";
 import { centroid, clampTranslation } from "../lib/geometry";
 import {
   contactRadiusPx,
@@ -28,7 +28,7 @@ import {
 } from "../lib/grid";
 
 type DragTarget =
-  | { kind: "point"; electrodeId: string; field: "entry" | "target" | "lateralStart" | "lateralEnd"; interior?: Point }
+  | { kind: "point"; electrodeId: string; field: "entry" | "target" | "lateralStart" | "lateralEnd"; interior?: Point; offset?: Point }
   /** Body drag: `grab` is the pointer's offset from the array center, in REF pixels. */
   | { kind: "grid-move"; electrodeId: string; grab: PixelPoint }
   | { kind: "grid-resize"; electrodeId: string; corner: number }
@@ -109,6 +109,7 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
     };
   };
   const visible = annotations();
+  const separated = view ? separateDepthMarks(visible.electrodes, view, 12 / view.zoom) : undefined;
   const bounds = viewport(view);
   const inView = (p: Point) => !view || (p.x >= bounds.x && p.x < bounds.x + bounds.size &&
     p.y >= bounds.y && p.y < bounds.y + bounds.size);
@@ -195,7 +196,8 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
       movedRef.current = true;
 
       if (target.kind === "point") {
-        const cursor = clientToNormalized(e.clientX, e.clientY);
+        let cursor = clientToNormalized(e.clientX, e.clientY);
+        if (target.offset) cursor = constrainPoint(view, { x: cursor.x - target.offset.x, y: cursor.y - target.offset.y });
         const point = target.interior ? cortex.brain?.dragInterior(target.interior, cursor) : pick(cursor);
         if (!point) return;
         updateElectrode(target.electrodeId, { [target.field]: point } as unknown as Partial<Electrode>);
@@ -419,7 +421,9 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
     // Fixed exports use a constant size independent of the browser window.
     const nameSize = standard ? 21 : Math.max((focus ? 17 : 21) / zoom,
       (focus ? 14 : 12) * REF_W * size / canvasWidth);
-    const labels = showNames && is3D ? depthLabels(marks.electrodes, nameSize, 15 / zoom, focus) : undefined;
+    const markerRadius = (focus ? 12 : 15) / zoom;
+    const positions = focus ? separated : undefined;
+    const labels = showNames && is3D ? depthLabels(marks.electrodes, nameSize, markerRadius, focus, positions) : undefined;
     return (
       <svg
         ref={!exportMarks && focus === view ? svgRef : undefined}
@@ -490,6 +494,8 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
               zoom={zoom}
               is3D={is3D}
               wires={!!wires}
+              positions={positions}
+              focused={!!focus}
               labels={labels}
               nameSize={nameSize}
               muted={activeLead && e.id !== selectedId && !!e.projections?.length}
@@ -565,6 +571,8 @@ const BrainCanvas = forwardRef<BrainView, CanvasProps>(function BrainCanvas({ op
               <span><b aria-hidden="true">●</b> Entry</span>
               <span><b className="target-key" aria-hidden="true">×</b> Target</span>
               {hasReference && <span className="reference-hint">Faded marks are read-only</span>}
+              {!!separated?.size &&
+                <span className="reference-hint">Separated marks point back to their projected positions</span>}
             </div>
           )}
           <span>{view ? "Scroll to zoom · Drag to rotate · Shift-drag to pan" : "Click a view to enlarge · Drag to rotate · Double-click to reset"}</span>
@@ -666,6 +674,8 @@ function ElectrodeMarks({
   zoom,
   is3D,
   wires,
+  positions,
+  focused,
   labels,
   nameSize,
   muted,
@@ -681,6 +691,8 @@ function ElectrodeMarks({
   zoom: number;
   is3D: boolean;
   wires: boolean;
+  positions?: Map<Point, Point>;
+  focused: boolean;
   labels?: ReturnType<typeof depthLabels>;
   nameSize: number;
   muted: boolean;
@@ -695,8 +707,8 @@ function ElectrodeMarks({
   const opacity = isHighlighted ? 1 : muted ? 0.75 : is3D ? 0.95 : 0.85;
   const strokeW = (isSelected ? 3 : isHighlighted ? 2.2 : 1.5) / zoom;
   const color = isHighlighted ? darkenHex(electrode.color, 0.22) : electrode.color;
-  const dotR = (isHighlighted ? 13 : 9) / zoom;
-  const xR = (isHighlighted ? 12 : 8) / zoom;
+  const dotR = (focused ? 7 : isHighlighted ? 13 : 9) / zoom;
+  const xR = (focused ? 6 : isHighlighted ? 12 : 8) / zoom;
 
   if (electrode.type === "grid") {
     return (
@@ -717,6 +729,8 @@ function ElectrodeMarks({
 
   const paired = electrode.type === "lateral-medial";
   const { entries, targets, lines } = depthMarks(electrode, is3D, wires, isSelected);
+  const display = (p: Point) => positions?.get(p) ?? p;
+  const offset = (p: Point) => positions?.has(p) ? { x: display(p).x - p.x, y: display(p).y - p.y } : undefined;
 
   return (
     <g data-electrode={electrode.id} opacity={is3D ? 1 : opacity} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)} onClick={onSelect}>
@@ -724,38 +738,49 @@ function ElectrodeMarks({
         {lines.map(({ entry, target, opacity }, i) => (
           <TrajectoryLine key={i} a={entry} b={target} color={color} strokeW={is3D ? strokeW + (isSelected ? 2 : 0.9) / zoom : strokeW} opacity={opacity} zoom={zoom} />
         ))}
+        {[...entries, ...targets].map(({ point }, i) => positions?.has(point) &&
+          <MarkerConnector key={i} anchor={point} display={display(point)} color={color} zoom={zoom} />)}
         {entries.map(({ point, reference }, i) => (
           <EntryDot
             key={i}
-            point={point}
+            point={display(point)}
             color={color}
             strokeW={strokeW}
             r={dotR}
-            onPointerDown={reference ? undefined : (e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: paired ? "entry" : "lateralStart" })}
+            onPointerDown={reference ? undefined : (e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: paired ? "entry" : "lateralStart", offset: offset(point) })}
           />
         ))}
         {targets.map(({ point, reference }, i) => (
           <TargetX
             key={i}
-            point={point}
+            point={display(point)}
             zoom={zoom}
             color={color}
             strokeW={strokeW}
             r={xR}
-            onPointerDown={reference ? undefined : (e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: paired ? "target" : "lateralEnd" })}
+            onPointerDown={reference ? undefined : (e) => onStartDrag(e, { kind: "point", electrodeId: electrode.id, field: paired ? "target" : "lateralEnd", offset: offset(point) })}
           />
         ))}
       </g>
       {showNames && [...entries, ...targets].map(({ point, label, below }, i) => {
         const position = labels?.get(point);
-        if (!label || (labels && !position)) return null;
+        if ((!label && !positions?.has(point)) || (labels && !position)) return null;
         const r = i < entries.length ? dotR : xR;
-        return <NameLabel key={i} point={position?.center ?? point} from={point} leader={position?.leader}
+        return <NameLabel key={i} point={position?.center ?? display(point)} from={display(point)} leader={position?.leader}
           text={electrode.name} color={is3D ? darkenHex(electrode.color, 0.34) : color}
           font={is3D ? nameSize : 15} dy={is3D ? nameSize * 0.34 : below ? r + 16 : -(r + 10)} />;
       })}
     </g>
   );
+}
+
+function MarkerConnector({ anchor, display, color, zoom }: { anchor: Point; display: Point; color: string; zoom: number }) {
+  const height = useCanvasHeight();
+  const line = { x1: anchor.x * REF_W, y1: anchor.y * height, x2: display.x * REF_W, y2: display.y * height };
+  return <g data-marker-connector="" pointerEvents="none">
+    <line {...line} stroke="white" strokeWidth={3.5 / zoom} />
+    <line {...line} stroke={color} strokeWidth={1.6 / zoom} />
+  </g>;
 }
 
 /**

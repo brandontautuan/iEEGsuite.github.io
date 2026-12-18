@@ -9,6 +9,50 @@ const width = REF_W, height = canvasHeight("3d");
 type Box = { x: number; y: number; w: number; h: number }; // Center and half extents
 type Label = { center: Point; leader?: Point };
 
+// In a focused camera, separate overlapping glyphs without changing their
+// 3D positions. Keep the primary editable handles in place whenever possible.
+export function separateDepthMarks(electrodes: ProjectedElectrode[], focus: Focus, radius: number) {
+  const { x, y, size } = viewport(focus);
+  const left = x * width, top = y * height, right = (x + size) * width, bottom = (y + size) * height;
+  const points = electrodes.flatMap(e => {
+    if (e.type === "grid") return [];
+    const { entries, targets } = depthMarks(e, true, false);
+    return [...entries, ...targets];
+  }).filter(({ point }) => quadrant(point) === focus.tile &&
+    point.x * width >= left && point.x * width <= right &&
+    point.y * height >= top && point.y * height <= bottom)
+    .sort((a, b) => Number(a.reference) - Number(b.reference));
+  const positions = new Map<Point, Point>();
+  const occupied: Point[] = [];
+  const overlaps = (a: Point, b: Point) =>
+    Math.abs((a.x - b.x) * width) < radius * 2 &&
+    Math.abs((a.y - b.y) * height) < radius * 2;
+  for (const { point } of points) {
+    if (!occupied.some(p => overlaps(point, p))) {
+      occupied.push(point);
+      continue;
+    }
+    let display: Point | undefined;
+    for (let ring = 1; ring <= 5 && !display; ring++) {
+      for (let i = 0; i < 8; i++) {
+        const angle = i * Math.PI / 4;
+        const distance = (radius * 2 + 2 / focus.zoom) * ring;
+        const cx = point.x * width + Math.round(Math.cos(angle)) * distance;
+        const cy = point.y * height + Math.round(Math.sin(angle)) * distance;
+        if (cx < left + radius || cx > right - radius || cy < top + radius || cy > bottom - radius) continue;
+        const candidate = { x: cx / width, y: cy / height };
+        if (occupied.some(p => overlaps(candidate, p)) ||
+          points.some(p => p.point !== point && overlaps(candidate, p.point))) continue;
+        display = candidate;
+        break;
+      }
+    }
+    if (display) positions.set(point, display);
+    occupied.push(display ?? point);
+  }
+  return positions;
+}
+
 function crosses(box: Box, [a,b]: Point[]) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const x = box.x - (a.x + b.x)/2, y = box.y - (a.y + b.y)/2;
@@ -19,11 +63,12 @@ function crosses(box: Box, [a,b]: Point[]) {
 
 // Only label positions change. Reserve both endpoints before placing any name,
 // including the read-only projection in the opposite camera.
-export function depthLabels(electrodes: ProjectedElectrode[], font: number, radius: number, focus?: Focus | null) {
+export function depthLabels(electrodes: ProjectedElectrode[], font: number, radius: number, focus?: Focus | null,
+  positions?: Map<Point, Point>) {
   const placed = new Map<Point, Label>();
   const blocked: Box[] = [];
   const paths: Point[][] = [];
-  const labels: { point: Point; below: boolean; name: string }[] = [];
+  const labels: { point: Point; display: Point; below: boolean; name: string }[] = [];
   const px = (p: Point) => ({ x: p.x * width, y: p.y * height });
   const normalized = (x: number, y: number) => ({ x: x / width, y: y / height });
   for (const e of electrodes) {
@@ -32,17 +77,19 @@ export function depthLabels(electrodes: ProjectedElectrode[], font: number, radi
     for (const { point, label, below } of [...entries, ...targets]) {
       if (focus && quadrant(point) !== focus.tile) continue;
       blocked.push({ ...px(point), w: radius, h: radius });
-      if (label) labels.push({ point, below, name: e.name });
+      const display = positions?.get(point) ?? point;
+      if (display !== point) blocked.push({ ...px(display), w: radius, h: radius });
+      if (label || display !== point) labels.push({ point, display, below, name: e.name });
     }
     for (const { entry, target } of lines) paths.push([px(entry), px(target)]);
   }
 
-  for (const { point, below, name } of labels) {
+  for (const { point, display, below, name } of labels) {
     const tile = quadrant(point);
     const bounds = viewport(focus ?? { tile, x: 0, y: 0, zoom: 1 });
     const left = bounds.x * width, top = bounds.y * height;
     const right = left + bounds.size * width, bottom = top + bounds.size * height;
-    const { x, y } = px(point);
+    const { x, y } = px(display);
     if (x < left || x > right || y < top || y > bottom) continue;
     // IBM Plex Mono advances by 0.6 em. Include the white stroke and room
     // for the slightly taller SVG text bounds used by WebKit.

@@ -945,6 +945,89 @@ test("names stay separated from one another and the markers across four crowded 
   assert.equal(await svg.locator("[data-electrode-name]").count(), 0);
 });
 
+test("LFMI entry and LTMM target separate in focus without moving either trajectory", async t => {
+  const { page, add, click, save, download, deck } = await app(t);
+  await add(["LFMI", "LTMM"]);
+  const initial = await save();
+  const box = await page.locator("[data-overview] canvas").boundingBox();
+  await page.mouse.click(box.x + box.width * .11, box.y + box.height * .12);
+  const svg = page.locator(".brain-layer:not([data-overview]) svg");
+  await svg.waitFor();
+  const frame = await svg.boundingBox();
+  // This oblique view aligns the two distinct reference-model endpoints.
+  const x = frame.x + frame.width * .2, y = frame.y + frame.height * .13;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + frame.width * .280744, y + frame.width * .304732, { steps: 12 });
+  await page.mouse.up();
+  const check = () => svg.evaluate(root => {
+    const entry = root.querySelectorAll("[data-electrode]")[0].querySelector("[data-entry]");
+    const target = [...root.querySelectorAll("[data-electrode]")[1].querySelectorAll("[data-target]")][1];
+    const line = target.parentElement.querySelector("[data-marker-connector] line");
+    const arm = target.querySelector("line");
+    const center = [(+arm.getAttribute("x1") + +arm.getAttribute("x2"))/2,
+      (+arm.getAttribute("y1") + +arm.getAttribute("y2"))/2];
+    const rect = entry.getBoundingClientRect(), cross = target.querySelector("path").getBoundingClientRect();
+    return {
+      entry: [+entry.getAttribute("cx"), +entry.getAttribute("cy")], center,
+      connector: line && ["x1", "y1", "x2", "y2"].map(k => +line.getAttribute(k)),
+      overlap: rect.left < cross.right && cross.left < rect.right && rect.top < cross.bottom && cross.top < rect.bottom,
+    };
+  });
+  const result = await check();
+  assert.equal(result.overlap, false);
+  assert.ok(result.connector, "The overlapping target should have a connector");
+  assert.ok(Math.hypot(result.connector[0] - result.entry[0], result.connector[1] - result.entry[1]) < 5);
+  assert.ok(Math.hypot(result.connector[2] - result.center[0], result.connector[3] - result.center[1]) < .001);
+  const anchor = await svg.evaluate((root, p) => {
+    const { x, y } = new DOMPoint(...p).matrixTransform(root.getScreenCTM());
+    return { x, y };
+  }, result.entry);
+  await page.mouse.move(anchor.x, anchor.y);
+  await page.mouse.wheel(0, -180);
+  await page.waitForFunction(() => parseInt(document.querySelector(".brain-controls span").textContent) > 100);
+  assert.equal((await check()).overlap, false);
+  await click("Show wires");
+  assert.equal((await check()).overlap, false);
+  await click("Current angle");
+  const png = await download("Export PNG");
+  assert.deepEqual((await deck()).find(s => s.title === "Current view").images, [hash(png)]);
+  assert.deepEqual((await save()).electrodes, initial.electrodes);
+});
+
+test("dragging a displaced editable marker applies the pointer movement at its true endpoint", async t => {
+  const { page, add, click, save, importPlan } = await app(t);
+  await add(["LFMI", "LTMM"]);
+  const fixture = await save();
+  const [first, second] = fixture.electrodes;
+  second.entry = { ...first.entry };
+  await importPlan(fixture);
+  const initial = await save();
+  const box = await page.locator("[data-overview] canvas").boundingBox();
+  await page.mouse.click(box.x + box.width * .11, box.y + box.height * .12);
+  const svg = page.locator(".brain-layer:not([data-overview]) svg");
+  const group = svg.locator("[data-electrode]").nth(1);
+  const entry = group.locator('[data-entry="handle"]');
+  const anchor = await group.locator("[data-marker-connector] line").first().evaluate(line => {
+    const p = new DOMPoint(line.x1.baseVal.value, line.y1.baseVal.value).matrixTransform(line.getScreenCTM());
+    return { x: p.x, y: p.y };
+  });
+  const r = await entry.boundingBox();
+  const start = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, start.y + 40, { steps: 8 });
+  await page.mouse.up();
+  const after = await save();
+  assert.deepEqual(after.electrodes[0], initial.electrodes[0]);
+  assert.notDeepEqual(after.electrodes[1].entry, initial.electrodes[1].entry);
+  assert.deepEqual(after.electrodes[1].target, initial.electrodes[1].target);
+  const end = await entry.boundingBox();
+  assert.ok(Math.hypot(end.x + end.width / 2 - anchor.x, end.y + end.height / 2 - anchor.y - 40) < 2);
+  await click("↶ Undo");
+  assert.deepEqual((await save()).electrodes, initial.electrodes);
+});
+
 test("full library paginates each camera and table without losing or duplicating an electrode", async t => {
   const { page, add, click, ready, deck, save } = await app(t);
   await add();
